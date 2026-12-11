@@ -10,6 +10,13 @@ use crate::{WStompConfig, stomp_handler::stomp_handler_task, wstomp_event::WStom
 /// Ping interval of a client made by [`WStompClient::from_framed`].
 pub(crate) const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(20);
 
+/// Shortest ping interval: a shorter one counts as this.
+const MIN_PING_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Longest ping interval: a longer one counts as this, so that no timer
+/// arithmetic can overflow.
+const MAX_PING_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
 pub type WStompSender = Sender<Message<ToServer>>;
 pub type WStompReceiver = Receiver<WStompEvent>;
 
@@ -34,7 +41,8 @@ impl WStompClient {
     ///
     /// You can use this struct directly by passing the `Framed` object you get from `awc` into this constructor.
     /// This will create a background worker in actix system (on current thread), which will encode and decode STOMP messages for you.
-    /// It also manages websocket ping-pong heartbeat.
+    /// It also manages websocket ping-pong heartbeat, with a ping every 20 seconds
+    /// (see [`Self::from_framed_with_ping_interval`] for another interval).
     ///
     /// NOTE: This method does not perform automatic reconnection.
     /// Install a callback via [WStompConfig::on_reconnect] and call
@@ -43,11 +51,32 @@ impl WStompClient {
         Self::from_framed_with_ping_interval(ws_framed, DEFAULT_PING_INTERVAL)
     }
 
-    /// Like [`Self::from_framed`], with a WebSocket ping sent every `ping_interval`.
-    pub(crate) fn from_framed_with_ping_interval(
+    /// Like [`Self::from_framed`], but sends a WebSocket ping every
+    /// `ping_interval` instead of every 20 seconds. An interval below a second
+    /// counts as a second, and one above a day as a day.
+    ///
+    /// When two pings in a row get no answer, and nothing else arrives either,
+    /// the connection ends with [`crate::WStompError::PingTimeout`].
+    ///
+    /// ```no_run
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// use std::time::Duration;
+    /// use wstomp::WStompClient;
+    ///
+    /// let (_response, framed) = awc::Client::new()
+    ///     .ws("ws://127.0.0.1:15674/ws")
+    ///     .connect()
+    ///     .await?;
+    /// let client = WStompClient::from_framed_with_ping_interval(framed, Duration::from_secs(5));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn from_framed_with_ping_interval(
         ws_framed: Framed<BoxedSocket, Codec>,
         ping_interval: Duration,
     ) -> Self {
+        let ping_interval = ping_interval.clamp(MIN_PING_INTERVAL, MAX_PING_INTERVAL);
+
         // Channel for you to send STOMP frames to the handler task
         let (app_tx, app_rx) = mpsc::channel::<Message<ToServer>>(100);
 

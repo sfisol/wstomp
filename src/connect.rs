@@ -106,7 +106,9 @@ where
 pub trait StompConnect {
     /// Complete request construction and connect to a WebSocket server, returning a StompClient.
     ///
-    /// Does not send CONNECT message to STOMP server.
+    /// Does not send CONNECT message to STOMP server. Sends a WebSocket ping
+    /// every 20 seconds; for another interval, connect the request yourself
+    /// and pass the connection to [`WStompClient::from_framed_with_ping_interval`].
     fn stomp_connect(self) -> impl Future<Output = Result<WStompClient, WStompConnectError>>;
 }
 
@@ -277,10 +279,11 @@ async fn inner_connect(
 
     let (_response, framed_connection) = client
         .ws::<Uri>(uri)
+        .max_frame_size(opts.max_frame_size)
         .connect()
         .await
         .map_err(WStompConnectError::WsClientError)?;
-    let ping_interval = Duration::from_secs(opts.ping_interval.max(1));
+    let ping_interval = Duration::from_secs(opts.ping_interval);
     let stomp_client =
         WStompClient::from_framed_with_ping_interval(framed_connection, ping_interval);
 

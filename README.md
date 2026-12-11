@@ -235,15 +235,15 @@ Once connected, the `WStompClient::rx` channel produces [`WStompEvent`] items, i
 * **`WStompConnectError`**: An error that occurs during the initial WebSocket and STOMP `CONNECT` handshake.
 
 * **`WStompError`**: An error that occurs *after* a successful connection.
-  * `WsReceive` / `WsSend`: A WebSocket protocol error.
+  * `WsReceive` / `WsSend`: A WebSocket protocol error. `WsReceive` with `Overflow` means a message in a frame over the size limit (64 KiB, or as set with `WStompConfig::max_frame_size`) was dropped; the connection stays up.
   * `StompDecoding` / `StompEncoding`: A STOMP frame decoding/encoding error.
   * `IncompleteStompFrame`: A warning indicating that data was received but was not enough to form a complete STOMP frame. The client has dropped this data. This is often safe to ignore or log as a warning.
   * `WebsocketClosed`: WebSocket was closed, possibly a reason from `awc` library is inside.
-  * `WebsocketDropped`: The connection ended without a WebSocket Close frame (abnormal closure, code 1006).
+  * `WebsocketDropped`: The connection ended without a WebSocket Close frame (abnormal closure, code 1006): the server or something in between dropped it. Holds the I/O error when the connection failed (e.g. was reset) rather than ended.
   * `PingFailed`: Couldn't send ping through the WebSocket protocol.
-  * `PingTimeout`: Nothing, not even a pong, arrived for two ping intervals. Pings go every 20 seconds, or as set with `WStompConfig::ping_interval`.
+  * `PingTimeout`: Two pings in a row got no answer, and nothing else arrived either. Pings go every 20 seconds, or as set with `WStompConfig::ping_interval`.
 
-  `WStompError::is_fatal` tells whether the connection is gone after the error: every error ends it except `StompEncoding`.
+  `WStompError::is_fatal` tells whether the connection is gone after the error: every error ends it except `StompEncoding` and `WsReceive` with `Overflow`.
 
 ## License
 

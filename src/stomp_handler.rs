@@ -1,5 +1,7 @@
 use actix_codec::Framed;
-use actix_http::ws::{Codec, Frame as WsFrame, Item as WsItem, Message as WsMessage};
+use actix_http::ws::{
+    Codec, Frame as WsFrame, Item as WsItem, Message as WsMessage, ProtocolError,
+};
 use async_stomp::{Message, ToServer, client::ClientCodec};
 use awc::BoxedSocket;
 use bytes::{Bytes, BytesMut};
@@ -8,23 +10,23 @@ use std::time::Duration;
 use tokio::{
     select,
     sync::mpsc::{Receiver, Sender},
-    time::{Instant, MissedTickBehavior},
+    time::MissedTickBehavior,
 };
 use tokio_util::codec::{Decoder, Encoder};
 
 use crate::{WStompError, wstomp_event::WStompEvent};
 
-/// How many ping intervals may pass with nothing at all received before the
-/// connection counts as dead. Two, so that one late pong is not taken for a
-/// dead connection.
-const SILENT_INTERVALS: u32 = 2;
+/// How many pings in a row may go unanswered, with nothing else arriving
+/// either, before the connection counts as dead. Two, so that one late pong
+/// is not taken for a dead connection.
+const MAX_UNANSWERED_PINGS: u32 = 2;
 
 /// This is the internal task that manages the connection.
 /// It multiplexes between:
 /// 1. Receiving WebSocket messages (handling Pings, decoding STOMP)
 /// 2. Receiving STOMP frames from your app (encoding, sending)
 /// 3. Sending ping WebSocket frames every `ping_interval`, and ending the
-///    connection when nothing at all has arrived for [`SILENT_INTERVALS`] of them
+///    connection when [`MAX_UNANSWERED_PINGS`] of them in a row get no answer
 pub(crate) async fn stomp_handler_task(
     ws_framed: Framed<BoxedSocket, Codec>,
     mut app_rx: Receiver<Message<ToServer>>,
@@ -38,13 +40,19 @@ pub(crate) async fn stomp_handler_task(
 
     let mut interval = actix_rt::time::interval(ping_interval);
     // After a stall, the missed ticks must not fire back to back: each would
-    // check for silence again before a pong could have arrived.
+    // count a ping as unanswered before the server had time to answer it.
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
-    // Any frame is a sign of life, not only a pong: a busy server may answer
-    // pings late, but it is plainly still there.
-    let silence_limit = ping_interval * SILENT_INTERVALS;
-    let mut last_received = Instant::now();
+    // Pings sent since the last frame from the server. Any frame is a sign of
+    // life, not only a pong: a busy server may answer pings late, but it is
+    // plainly still there. Pings are counted rather than time measured, so a
+    // stall of this task, e.g. while the app does not take its events, is not
+    // taken for silence of the server.
+    let mut unanswered_pings = 0;
+
+    // Set when a frame over the size limit was skipped: the rest of the
+    // message it belonged to is skipped too.
+    let mut skipping_message = false;
 
     loop {
         select! {
@@ -53,18 +61,31 @@ pub(crate) async fn stomp_handler_task(
             // fails to match only disables the branch until the next loop, and
             // the loss would surface at the ping check, up to two intervals later.
             ws_frame = ws_stream.next() => {
+                unanswered_pings = 0;
                 let ws_frame = match ws_frame {
                     Some(Ok(ws_frame)) => ws_frame,
+                    // The codec has skipped the frame, so the connection goes on.
+                    Some(Err(ProtocolError::Overflow)) => {
+                        read_buf.clear();
+                        skipping_message = true;
+                        let _ = stomp_tx.send(WStompError::WsReceive(ProtocolError::Overflow).into()).await;
+                        continue;
+                    }
+                    // The rest of a message whose first fragment was over the size limit.
+                    Some(Err(ProtocolError::ContinuationNotStarted)) if skipping_message => continue,
+                    Some(Err(ProtocolError::Io(err))) => {
+                        let _ = stomp_tx.send(WStompError::WebsocketDropped(Some(err)).into()).await;
+                        break;
+                    }
                     Some(Err(e)) => {
                         let _ = stomp_tx.send(WStompError::WsReceive(e).into()).await;
                         break;
                     }
                     None => {
-                        let _ = stomp_tx.send(WStompError::WebsocketDropped.into()).await;
+                        let _ = stomp_tx.send(WStompError::WebsocketDropped(None).into()).await;
                         break;
                     }
                 };
-                last_received = Instant::now();
                 let mut finished_reading = false;
                 match ws_frame {
                     WsFrame::Ping(bytes) => {
@@ -73,11 +94,8 @@ pub(crate) async fn stomp_handler_task(
                             break;
                         }
                     }
-                    WsFrame::Text(text) => {
-                        read_buf.extend_from_slice(&text);
-                        finished_reading = true;
-                    }
-                    WsFrame::Binary(bytes) => {
+                    WsFrame::Text(bytes) | WsFrame::Binary(bytes) => {
+                        skipping_message = false;
                         read_buf.extend_from_slice(&bytes);
                         finished_reading = true;
                     }
@@ -89,20 +107,23 @@ pub(crate) async fn stomp_handler_task(
                     WsFrame::Pong(_) => {}
                     WsFrame::Continuation(item) => {
                         match item {
-                            WsItem::FirstText(bytes) => {
-                                read_buf.clear();
-                                read_buf.extend_from_slice(&bytes);
-                            },
-                            WsItem::FirstBinary(bytes) => {
+                            WsItem::FirstText(bytes) | WsItem::FirstBinary(bytes) => {
+                                skipping_message = false;
                                 read_buf.clear();
                                 read_buf.extend_from_slice(&bytes);
                             },
                             WsItem::Continue(bytes) => {
-                                read_buf.extend_from_slice(&bytes);
+                                if !skipping_message {
+                                    read_buf.extend_from_slice(&bytes);
+                                }
                             },
                             WsItem::Last(bytes) => {
-                                read_buf.extend_from_slice(&bytes);
-                                finished_reading = true;
+                                if skipping_message {
+                                    skipping_message = false;
+                                } else {
+                                    read_buf.extend_from_slice(&bytes);
+                                    finished_reading = true;
+                                }
                             },
                         }
                     }
@@ -155,12 +176,12 @@ pub(crate) async fn stomp_handler_task(
             }
 
             _ = interval.tick() => {
-                if last_received.elapsed() >= silence_limit {
+                if unanswered_pings >= MAX_UNANSWERED_PINGS {
                     let _ = stomp_tx.send(WStompEvent::Error(WStompError::PingTimeout)).await;
                     break;
                 }
                 match ws_sink.send(WsMessage::Ping(Bytes::from_static(b"wstomp"))).await {
-                    Ok(_) => {}
+                    Ok(_) => unanswered_pings += 1,
                     Err(err) => {
                         let _ = stomp_tx.send(WStompEvent::Error(WStompError::PingFailed(err.into()))).await;
                         break;
