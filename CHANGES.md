@@ -15,6 +15,9 @@
 
 ### Changed
 
+* `WStompClient::send` returns its `SendError` boxed, as it is large.
+* `WStompError::IncompleteStompFrame` no longer ends the connection: only the
+  incomplete data is dropped, as documented.
 * Any frame from the server counts as a sign of life, not only a pong, and
   `PingTimeout` comes only after two pings in a row with no answer and
   nothing else received (it was one interval without a pong). Pings are
@@ -32,6 +35,18 @@
   `WStompError::WsReceive` with `Overflow`, which does not end the
   connection. Before, it was dropped without a word, and the frames after it
   waited for the next ping.
+* Every STOMP frame in a WebSocket message reaches the app, not only the
+  first. EOLs between frames are skipped, and so is a heart-beat, an EOL
+  alone, which ended the connection as an incomplete frame.
+* The client answers a Close frame from the server with one, as RFC 6455
+  requires.
+* Dropping the client, or its receiver, closes the WebSocket. Before, the
+  connection stayed open as long as the server answered pings.
+* A frame that takes longer than two ping intervals to send ends the
+  connection with `WStompError::WsSend` (a `TimedOut` I/O error). Before, a
+  server that stopped reading went unnoticed while a send was stuck.
+* A failed send of an app frame is reported as `WStompError::WsSend`, not
+  `WStompError::WsReceive`.
 
 ## 0.2.0 - 2026-04-30
 
