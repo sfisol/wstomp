@@ -10,6 +10,9 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 pub type AuthTokenFn =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
 
+/// Largest WebSocket frame accepted by default, in bytes: the `awc` default.
+const DEFAULT_MAX_FRAME_SIZE: usize = 64 * 1024;
+
 /// Marker for a [`WStompConfig`] without a reconnection callback. In this
 /// state [`WStompConfig::build_and_connect`] is a one-shot async method that
 /// resolves to a [`crate::WStompClient`].
@@ -44,6 +47,8 @@ pub struct WStompConfigOpts {
 
     /// Seconds between WebSocket pings
     pub ping_interval: u64,
+    /// Largest WebSocket frame accepted, in bytes
+    pub max_frame_size: usize,
 
     // Reconnection opts in seconds
     pub retry_initial_interval: u64,
@@ -69,6 +74,7 @@ impl Default for WStompConfigOpts {
             client: Default::default(),
 
             ping_interval: crate::client::DEFAULT_PING_INTERVAL.as_secs(),
+            max_frame_size: DEFAULT_MAX_FRAME_SIZE,
 
             retry_initial_interval: 3,
             retry_max_interval: 60,
@@ -193,12 +199,23 @@ impl<U, R> WStompConfig<U, R> {
 
     /// Sets how often, in seconds, a WebSocket ping is sent. Defaults to 20.
     ///
-    /// When nothing at all, not even a pong, has arrived for two intervals,
+    /// When two pings in a row get no answer, and nothing else arrives either,
     /// the connection ends with [`crate::WStompError::PingTimeout`], so a
     /// connection that goes silent is noticed within two to three intervals.
-    /// Values below 1 count as 1.
+    /// Values below 1 count as 1, and values above 86 400 (a day) as a day.
     pub fn ping_interval(mut self, seconds: u64) -> Self {
         self.opts.ping_interval = seconds;
+        self
+    }
+
+    /// Sets the largest WebSocket frame, in bytes, the client accepts.
+    /// Defaults to 64 KiB, as in `awc`.
+    ///
+    /// A message in a larger frame is dropped and reported as
+    /// [`crate::WStompError::WsReceive`] with `Overflow`, which does not end
+    /// the connection.
+    pub fn max_frame_size(mut self, bytes: usize) -> Self {
+        self.opts.max_frame_size = bytes;
         self
     }
 

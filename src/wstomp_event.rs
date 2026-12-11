@@ -46,20 +46,26 @@ pub enum WStompError {
     /// Websocket closed connection (with reason)
     WebsocketClosed(Option<CloseReason>),
     /// Websocket connection ended without a Close frame (abnormal closure,
-    /// code 1006), e.g. the server or something in between dropped it
-    WebsocketDropped,
+    /// code 1006): the server or something in between dropped it. Holds the
+    /// I/O error when the connection failed (e.g. was reset) rather than ended.
+    WebsocketDropped(Option<std::io::Error>),
     /// Can't send ping, probably network problems
     PingFailed(anyhow::Error),
-    /// Nothing at all, not even a pong, has arrived for two ping intervals
+    /// Two pings in a row got no answer, and nothing else arrived either
     PingTimeout,
 }
 
 impl WStompError {
     /// Whether the connection is gone after this error. Every error ends it
     /// except [`Self::StompEncoding`], which loses only the frame the app tried
-    /// to send.
+    /// to send, and [`Self::WsReceive`] with [`WsProtocolError::Overflow`],
+    /// which loses only a message in a frame over the size limit (see
+    /// [`crate::WStompConfig::max_frame_size`]).
     pub fn is_fatal(&self) -> bool {
-        !matches!(self, Self::StompEncoding(_))
+        !matches!(
+            self,
+            Self::StompEncoding(_) | Self::WsReceive(WsProtocolError::Overflow)
+        )
     }
 }
 
@@ -98,7 +104,10 @@ impl std::fmt::Display for WStompError {
                     .map(|r| r.description.clone().unwrap_or_default())
                     .unwrap_or_default()
             ),
-            Self::WebsocketDropped => write!(f, "Websocket dropped without a Close frame"),
+            Self::WebsocketDropped(None) => write!(f, "Websocket dropped without a Close frame"),
+            Self::WebsocketDropped(Some(err)) => {
+                write!(f, "Websocket dropped without a Close frame: {err}")
+            }
             Self::PingFailed(err) => write!(f, "Websocket ping failed: {err}"),
             Self::PingTimeout => write!(f, "Websocket ping timeout"),
         }
@@ -109,16 +118,22 @@ impl std::error::Error for WStompError {}
 
 #[cfg(test)]
 mod tests {
-    use super::WStompError;
+    use super::{WStompError, WsProtocolError};
 
     #[test]
-    fn only_an_encoding_error_leaves_the_connection_up() {
-        assert!(!WStompError::StompEncoding(anyhow::anyhow!("bad frame")).is_fatal());
+    fn only_an_encoding_error_and_an_oversized_frame_leave_the_connection_up() {
         for err in [
+            WStompError::StompEncoding(anyhow::anyhow!("bad frame")),
+            WStompError::WsReceive(WsProtocolError::Overflow),
+        ] {
+            assert!(!err.is_fatal(), "{err}");
+        }
+        for err in [
+            WStompError::WsReceive(WsProtocolError::BadOpCode),
             WStompError::IncompleteStompFrame,
             WStompError::StompDecoding(anyhow::anyhow!("bad frame")),
             WStompError::WebsocketClosed(None),
-            WStompError::WebsocketDropped,
+            WStompError::WebsocketDropped(None),
             WStompError::PingTimeout,
         ] {
             assert!(err.is_fatal(), "{err}");

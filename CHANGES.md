@@ -5,26 +5,33 @@
 
 ### Added
 
-* `WStompConfig::ping_interval` (and `WStompConfigOpts::ping_interval`) sets
-  how often a WebSocket ping is sent; it was fixed at 20 seconds, which is
-  still the default.
+* `WStompConfig::ping_interval` sets how often a WebSocket ping is sent; it
+  was fixed at 20 seconds, which is still the default.
+  `WStompClient::from_framed_with_ping_interval` does the same for a
+  connection made with `awc` directly.
+* `WStompConfig::max_frame_size` sets the largest WebSocket frame the client
+  accepts, 64 KiB by default as in `awc`.
 * `WStompError::is_fatal`, whether the connection is gone after the error.
 
 ### Changed
 
 * Any frame from the server counts as a sign of life, not only a pong, and
-  `PingTimeout` comes only after two ping intervals with nothing received
-  (it was one interval without a pong). Ticks missed during a stall are
-  delayed, not fired back to back.
+  `PingTimeout` comes only after two pings in a row with no answer and
+  nothing else received (it was one interval without a pong). Pings are
+  counted, not time measured, so a stall of the client itself, e.g. while
+  the app does not take its events, is not taken for a silent server.
 
 ### Fixed
 
 * A connection that ends without a Close frame, or fails with a WebSocket
   protocol error, is reported at once, as `WStompError::WebsocketDropped` or
   `WStompError::WsReceive`. Before, both went unnoticed until the ping check
-  (20 to 40 seconds later) reported `PingTimeout`.
-* A frame that fails to encode no longer leaves bytes behind to be sent with
-  the next one.
+  (20 to 40 seconds later) reported `PingTimeout`. `WebsocketDropped` holds
+  the I/O error when the connection failed (e.g. was reset) rather than ended.
+* A message in a frame over the size limit is reported as
+  `WStompError::WsReceive` with `Overflow`, which does not end the
+  connection. Before, it was dropped without a word, and the frames after it
+  waited for the next ping.
 
 ## 0.2.0 - 2026-04-30
 

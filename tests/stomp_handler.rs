@@ -3,16 +3,20 @@
 
 use std::time::Duration;
 
+use awc::error::WsProtocolError;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
-use wstomp::{WStompClient, WStompConfig, WStompError, WStompEvent};
+use wstomp::{WStompClient, WStompConfig, WStompError, WStompEvent, stomp::FromServer};
 
 /// Well below the 20 s ping interval, so an event within it comes from the
 /// handler noticing the socket, not from a ping check.
 const EVENT_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Over the 64 KiB frame size limit `awc` has by default.
+const OVERSIZED: usize = 70_000;
 
 /// Connects a client to a fresh server and returns both ends.
 async fn connect() -> (WStompClient, TcpStream) {
@@ -23,6 +27,21 @@ async fn connect() -> (WStompClient, TcpStream) {
     let (_response, framed) = client.unwrap();
 
     (WStompClient::from_framed(framed), server)
+}
+
+/// Connects a client built from a config, as `configure` sets it up, to a
+/// fresh server and returns both ends. The server never reads the CONNECT
+/// frame the client sends.
+async fn connect_with(
+    configure: impl FnOnce(WStompConfig<String>) -> WStompConfig<String>,
+) -> (WStompClient, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/", listener.local_addr().unwrap());
+
+    let config = configure(WStompConfig::new(url));
+    let (server, client) = tokio::join!(accept(&listener), config.build_and_connect());
+
+    (client.unwrap(), server)
 }
 
 /// Completes the server side of the WebSocket handshake.
@@ -60,6 +79,49 @@ async fn accept(listener: &TcpListener) -> TcpStream {
     stream
 }
 
+/// A WebSocket frame from the server (so unmasked). `head` is its first byte:
+/// the FIN bit and the opcode, e.g. 0x82 for a whole binary message.
+fn frame(head: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = vec![head];
+    match payload.len() {
+        len @ 0..=125 => frame.push(len as u8),
+        len @ 126..=0xFFFF => {
+            frame.push(126);
+            frame.extend_from_slice(&(len as u16).to_be_bytes());
+        }
+        len => {
+            frame.push(127);
+            frame.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+    }
+    frame.extend_from_slice(payload);
+    frame
+}
+
+/// A STOMP RECEIPT frame in a whole binary message.
+fn receipt(id: usize) -> Vec<u8> {
+    frame(0x82, format!("RECEIPT\nreceipt-id:{id}\n\n\0").as_bytes())
+}
+
+fn assert_receipt(event: &WStompEvent, id: usize) {
+    match event {
+        WStompEvent::Message(message) => match &message.content {
+            FromServer::Receipt { receipt_id } => assert_eq!(receipt_id, &id.to_string()),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+fn assert_overflow(event: &WStompEvent) {
+    match event {
+        WStompEvent::Error(err @ WStompError::WsReceive(WsProtocolError::Overflow)) => {
+            assert!(!err.is_fatal(), "{err}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 async fn next_event(client: &mut WStompClient) -> WStompEvent {
     timeout(EVENT_TIMEOUT, client.recv())
         .await
@@ -77,7 +139,34 @@ async fn reports_a_socket_closed_without_a_close_frame() {
 
     let event = next_event(&mut client).await;
     assert!(
-        matches!(event, WStompEvent::Error(WStompError::WebsocketDropped)),
+        matches!(
+            event,
+            WStompEvent::Error(WStompError::WebsocketDropped(None))
+        ),
+        "{event:?}"
+    );
+}
+
+#[actix_rt::test]
+async fn reports_a_reset_connection_as_dropped() {
+    let (mut client, mut server) = connect().await;
+
+    // Waits for the first ping, sent at once, so that the client has nothing
+    // to write when the reset comes: a failed ping would be reported instead.
+    let mut ping = [0; 64];
+    assert!(server.read(&mut ping).await.unwrap() > 0);
+
+    // With a zero linger, closing sends a reset instead of a FIN.
+    server.set_zero_linger().unwrap();
+    drop(server);
+
+    let event = next_event(&mut client).await;
+    assert!(
+        matches!(
+            &event,
+            WStompEvent::Error(WStompError::WebsocketDropped(Some(err)))
+                if err.kind() == std::io::ErrorKind::ConnectionReset
+        ),
         "{event:?}"
     );
 }
@@ -115,42 +204,130 @@ async fn reports_a_close_frame() {
 
 #[actix_rt::test]
 async fn reports_a_server_that_stops_answering_pings() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let started = Instant::now();
 
-    // The server never answers, so after two intervals of silence (two
-    // seconds) the connection is taken for dead.
-    let config = WStompConfig::new(url).ping_interval(1);
-    let (_server, client) = tokio::join!(accept(&listener), config.build_and_connect());
-    let mut client = client.unwrap();
+    // The server never answers, so once two pings in a row, a second apart,
+    // got no answer, the connection is taken for dead.
+    let (mut client, _server) = connect_with(|config| config.ping_interval(1)).await;
 
     let event = next_event(&mut client).await;
     assert!(
         matches!(event, WStompEvent::Error(WStompError::PingTimeout)),
         "{event:?}"
     );
+    // Not after one unanswered ping: that may be just a late pong.
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(1900), "{elapsed:?}");
 }
 
 #[actix_rt::test]
 async fn any_frame_from_the_server_counts_as_a_sign_of_life() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let (mut client, mut server) = connect_with(|config| config.ping_interval(1)).await;
 
-    let config = WStompConfig::new(url).ping_interval(1);
-    let (mut server, client) = tokio::join!(accept(&listener), config.build_and_connect());
-    let mut client = client.unwrap();
-
-    // The server never answers a ping, but keeps sending pings of its own.
+    // The server never answers a ping, but sends a STOMP frame every one and a
+    // half intervals: data is a sign of life too, and one interval with nothing
+    // at all is not yet a dead connection.
     actix_rt::spawn(async move {
-        loop {
-            if server.write_all(&[0x89, 0x00]).await.is_err() {
+        for id in 0.. {
+            if server.write_all(&receipt(id)).await.is_err() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
         }
     });
 
-    // Well past the two silent intervals a missing pong alone would allow.
-    let event = timeout(Duration::from_millis(3500), client.recv()).await;
+    // Well past the two intervals that unanswered pings alone would allow.
+    let deadline = Instant::now() + Duration::from_millis(4500);
+    let mut receipts = 0;
+    while let Ok(event) = timeout_at(deadline, client.recv()).await {
+        assert_receipt(&event.expect("event channel closed"), receipts);
+        receipts += 1;
+    }
+    assert!(receipts >= 3, "{receipts}");
+}
+
+#[actix_rt::test]
+async fn an_app_that_stalls_is_not_taken_for_a_silent_server() {
+    let (mut client, mut server) = connect_with(|config| config.ping_interval(1)).await;
+
+    // One frame more than the event channel holds (100), so the handler waits
+    // until the app takes an event. Nothing else comes, so after the stall the
+    // overdue ping tick runs before anything is read.
+    let frames: Vec<u8> = (0..101).flat_map(receipt).collect();
+    server.write_all(&frames).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    for id in 0..101 {
+        assert_receipt(&next_event(&mut client).await, id);
+    }
+    // The server answers no pings, so a timeout comes in the end, but two
+    // intervals after the stall, not queued right behind the frames.
+    let event = timeout(Duration::from_millis(500), client.recv()).await;
     assert!(event.is_err(), "{event:?}");
+}
+
+#[actix_rt::test]
+async fn a_frame_over_the_size_limit_is_dropped_and_the_connection_stays() {
+    let (mut client, mut server) = connect().await;
+
+    server
+        .write_all(&frame(0x82, &vec![b'x'; OVERSIZED]))
+        .await
+        .unwrap();
+    server.write_all(&receipt(1)).await.unwrap();
+
+    assert_overflow(&next_event(&mut client).await);
+    assert_receipt(&next_event(&mut client).await, 1);
+}
+
+#[actix_rt::test]
+async fn a_fragmented_message_over_the_size_limit_is_dropped_whole() {
+    let (mut client, mut server) = connect().await;
+    let oversized = vec![b'x'; OVERSIZED];
+
+    // The first fragment is too big. The codec never sees it, so it reports
+    // the fragments after it as ones of no message.
+    server.write_all(&frame(0x02, &oversized)).await.unwrap();
+    server.write_all(&frame(0x00, b"x")).await.unwrap();
+    server.write_all(&frame(0x80, b"\0")).await.unwrap();
+    // A middle fragment is too big: what came before it goes too, and the
+    // last fragment must not make a frame of its own.
+    server
+        .write_all(&frame(0x02, b"RECEIPT\nreceipt-id:"))
+        .await
+        .unwrap();
+    server.write_all(&frame(0x00, &oversized)).await.unwrap();
+    server.write_all(&frame(0x80, b"2\n\n\0")).await.unwrap();
+    server.write_all(&receipt(3)).await.unwrap();
+
+    assert_overflow(&next_event(&mut client).await);
+    assert_overflow(&next_event(&mut client).await);
+    assert_receipt(&next_event(&mut client).await, 3);
+}
+
+#[actix_rt::test]
+async fn a_larger_frame_size_limit_lets_a_big_message_through() {
+    let (mut client, mut server) =
+        connect_with(|config| config.max_frame_size(OVERSIZED + 1024)).await;
+
+    let mut message = b"MESSAGE\ndestination:/q\nmessage-id:1\nsubscription:0\n\n".to_vec();
+    message.resize(message.len() + OVERSIZED, b'x');
+    message.push(0);
+    server.write_all(&frame(0x82, &message)).await.unwrap();
+
+    let event = next_event(&mut client).await;
+    assert!(
+        matches!(&event, WStompEvent::Message(message)
+            if matches!(&message.content, FromServer::Message { body: Some(body), .. } if body.len() == OVERSIZED)),
+        "{event:?}"
+    );
+}
+
+#[actix_rt::test]
+async fn a_huge_ping_interval_leaves_the_client_working() {
+    let (mut client, mut server) = connect_with(|config| config.ping_interval(u64::MAX)).await;
+
+    server.write_all(&receipt(1)).await.unwrap();
+
+    assert_receipt(&next_event(&mut client).await, 1);
 }
