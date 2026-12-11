@@ -202,7 +202,11 @@ impl<U, R> WStompConfig<U, R> {
     /// When two pings in a row get no answer, and nothing else arrives either,
     /// the connection ends with [`crate::WStompError::PingTimeout`], so a
     /// connection that goes silent is noticed within two to three intervals.
-    /// Values below 1 count as 1, and values above 86 400 (a day) as a day.
+    /// A frame that takes longer than two intervals to send ends it too, with
+    /// [`crate::WStompError::WsSend`]. Pings wait behind the frames the client
+    /// sends, so keep the interval well above the time the largest one takes
+    /// to upload. Values below 1 count as 1, and values above 86 400 (a day)
+    /// as a day.
     pub fn ping_interval(mut self, seconds: u64) -> Self {
         self.opts.ping_interval = seconds;
         self
