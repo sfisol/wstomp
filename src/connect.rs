@@ -253,18 +253,16 @@ async fn inner_connect(
     opts: WStompConfigOpts,
     auth_token: Option<String>,
 ) -> Result<WStompClient, WStompConnectError> {
-    let client = if let Some(client) = opts.client {
-        client
-    } else {
-        #[cfg(feature = "rustls")]
-        if opts.ssl {
+    #[cfg(feature = "rustls")]
+    let client = match opts.client {
+        Some(client) => client,
+        None if opts.ssl => {
             crate::connect_ssl::create_ssl_client(opts.cert_chain, opts.key_der, opts.ca_certs)
-        } else {
-            awc::Client::default()
         }
-        #[cfg(not(feature = "rustls"))]
-        awc::Client::default()
+        None => awc::Client::default(),
     };
+    #[cfg(not(feature = "rustls"))]
+    let client = opts.client.unwrap_or_default();
 
     let (authority, host_name) = uri
         .authority()
@@ -305,7 +303,6 @@ async fn inner_connect(
     stomp_client
         .send(connect_msg)
         .await
-        .map_err(Box::new)
         .map_err(WStompConnectError::ConnectMessageFailed)?;
 
     Ok(stomp_client)

@@ -41,7 +41,8 @@ pub enum WStompError {
     /// Incomplete STOMP frame received through WebSocket
     ///
     /// This is a warning that WebSocket protocol finished receiving data, but STOMP protocol
-    /// doesn't recognize it as a full STOMP message. Should not happen, can be ignored in most cases.
+    /// doesn't recognize it as a full STOMP message. The data is dropped and the connection
+    /// stays up. Should not happen, can be ignored in most cases.
     IncompleteStompFrame,
     /// Websocket closed connection (with reason)
     WebsocketClosed(Option<CloseReason>),
@@ -57,14 +58,17 @@ pub enum WStompError {
 
 impl WStompError {
     /// Whether the connection is gone after this error. Every error ends it
-    /// except [`Self::StompEncoding`], which loses only the frame the app tried
-    /// to send, and [`Self::WsReceive`] with [`WsProtocolError::Overflow`],
-    /// which loses only a message in a frame over the size limit (see
-    /// [`crate::WStompConfig::max_frame_size`]).
+    /// except those that lose a single frame or message:
+    /// [`Self::StompEncoding`], the frame the app tried to send;
+    /// [`Self::IncompleteStompFrame`], data that was not a whole STOMP frame;
+    /// and [`Self::WsReceive`] with [`WsProtocolError::Overflow`], a message in
+    /// a frame over the size limit (see [`crate::WStompConfig::max_frame_size`]).
     pub fn is_fatal(&self) -> bool {
         !matches!(
             self,
-            Self::StompEncoding(_) | Self::WsReceive(WsProtocolError::Overflow)
+            Self::StompEncoding(_)
+                | Self::IncompleteStompFrame
+                | Self::WsReceive(WsProtocolError::Overflow)
         )
     }
 }
@@ -121,16 +125,17 @@ mod tests {
     use super::{WStompError, WsProtocolError};
 
     #[test]
-    fn only_an_encoding_error_and_an_oversized_frame_leave_the_connection_up() {
+    fn only_errors_that_lose_one_frame_leave_the_connection_up() {
         for err in [
             WStompError::StompEncoding(anyhow::anyhow!("bad frame")),
+            WStompError::IncompleteStompFrame,
             WStompError::WsReceive(WsProtocolError::Overflow),
         ] {
             assert!(!err.is_fatal(), "{err}");
         }
         for err in [
             WStompError::WsReceive(WsProtocolError::BadOpCode),
-            WStompError::IncompleteStompFrame,
+            WStompError::WsSend(WsProtocolError::BadOpCode),
             WStompError::StompDecoding(anyhow::anyhow!("bad frame")),
             WStompError::WebsocketClosed(None),
             WStompError::WebsocketDropped(None),

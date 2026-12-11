@@ -9,7 +9,10 @@ use tokio::{
     net::{TcpListener, TcpStream},
     time::{Instant, timeout, timeout_at},
 };
-use wstomp::{WStompClient, WStompConfig, WStompError, WStompEvent, stomp::FromServer};
+use wstomp::{
+    WStompClient, WStompConfig, WStompError, WStompEvent,
+    stomp::{FromServer, Message, ToServer},
+};
 
 /// Well below the 20 s ping interval, so an event within it comes from the
 /// handler noticing the socket, not from a ping check.
@@ -122,6 +125,47 @@ fn assert_overflow(event: &WStompEvent) {
     }
 }
 
+/// Reads the next frame from the client (so masked): its first byte, with
+/// the FIN bit and the opcode, and its unmasked payload.
+async fn read_frame(server: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
+    let mut head = [0; 2];
+    server.read_exact(&mut head).await?;
+    let len = match head[1] & 0x7F {
+        126 => {
+            let mut len = [0; 2];
+            server.read_exact(&mut len).await?;
+            usize::from(u16::from_be_bytes(len))
+        }
+        127 => {
+            let mut len = [0; 8];
+            server.read_exact(&mut len).await?;
+            usize::try_from(u64::from_be_bytes(len)).unwrap()
+        }
+        len => usize::from(len),
+    };
+    let mut mask = [0; 4];
+    server.read_exact(&mut mask).await?;
+    let mut payload = vec![0; len];
+    server.read_exact(&mut payload).await?;
+    for (byte, mask) in payload.iter_mut().zip(mask.iter().cycle()) {
+        *byte ^= mask;
+    }
+    Ok((head[0], payload))
+}
+
+/// Skips the client's frames up to its Close frame, and returns its payload.
+async fn read_close(server: &mut TcpStream) -> Vec<u8> {
+    loop {
+        let (head, payload) = timeout(EVENT_TIMEOUT, read_frame(server))
+            .await
+            .expect("no Close frame before the timeout")
+            .expect("connection ended before a Close frame");
+        if head & 0x0F == 0x8 {
+            return payload;
+        }
+    }
+}
+
 async fn next_event(client: &mut WStompClient) -> WStompEvent {
     timeout(EVENT_TIMEOUT, client.recv())
         .await
@@ -186,7 +230,7 @@ async fn reports_a_websocket_protocol_error() {
 }
 
 #[actix_rt::test]
-async fn reports_a_close_frame() {
+async fn reports_and_answers_a_close_frame() {
     let (mut client, mut server) = connect().await;
 
     // Close with code 1000.
@@ -200,6 +244,89 @@ async fn reports_a_close_frame() {
         ),
         "{event:?}"
     );
+    // The answer echoes the code.
+    assert_eq!(read_close(&mut server).await, [0x03, 0xE8]);
+}
+
+#[actix_rt::test]
+async fn closes_the_websocket_when_the_app_drops_the_client() {
+    let (client, mut server) = connect().await;
+
+    drop(client);
+
+    // Normal closure, code 1000.
+    assert_eq!(read_close(&mut server).await, [0x03, 0xE8]);
+}
+
+#[actix_rt::test]
+async fn a_send_the_server_takes_nothing_of_times_out() {
+    let (mut client, _server) = connect_with(|config| config.ping_interval(1)).await;
+
+    // Far more than the socket buffers hold, and the server reads nothing.
+    let send = Message {
+        content: ToServer::Send {
+            destination: "/q".to_owned(),
+            transaction: None,
+            headers: None,
+            body: Some(vec![b'x'; 16 << 20]),
+        },
+        extra_headers: Vec::new(),
+    };
+    client.send(send).await.unwrap();
+
+    let event = next_event(&mut client).await;
+    assert!(
+        matches!(
+            &event,
+            WStompEvent::Error(WStompError::WsSend(WsProtocolError::Io(err)))
+                if err.kind() == std::io::ErrorKind::TimedOut
+        ),
+        "{event:?}"
+    );
+}
+
+#[actix_rt::test]
+async fn every_stomp_frame_of_a_message_reaches_the_app() {
+    let (mut client, mut server) = connect().await;
+
+    // STOMP allows EOLs after a frame, before the next one.
+    let frames = b"RECEIPT\nreceipt-id:1\n\n\0\n\r\n\nRECEIPT\nreceipt-id:2\n\n\0\n";
+    server.write_all(&frame(0x82, frames)).await.unwrap();
+
+    assert_receipt(&next_event(&mut client).await, 1);
+    assert_receipt(&next_event(&mut client).await, 2);
+}
+
+#[actix_rt::test]
+async fn a_heart_beat_is_not_an_error() {
+    let (mut client, mut server) = connect().await;
+
+    // A STOMP heart-beat, an EOL alone in a text message.
+    server.write_all(&frame(0x81, b"\n")).await.unwrap();
+    server.write_all(&receipt(1)).await.unwrap();
+
+    assert_receipt(&next_event(&mut client).await, 1);
+}
+
+#[actix_rt::test]
+async fn an_incomplete_stomp_frame_is_dropped_and_the_connection_stays() {
+    let (mut client, mut server) = connect().await;
+
+    // No NUL at the end.
+    server
+        .write_all(&frame(0x82, b"RECEIPT\nreceipt-id:1\n\n"))
+        .await
+        .unwrap();
+    server.write_all(&receipt(2)).await.unwrap();
+
+    let event = next_event(&mut client).await;
+    match &event {
+        WStompEvent::Error(err @ WStompError::IncompleteStompFrame) => {
+            assert!(!err.is_fatal(), "{err}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_receipt(&next_event(&mut client).await, 2);
 }
 
 #[actix_rt::test]

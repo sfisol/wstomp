@@ -56,7 +56,11 @@ impl WStompClient {
     /// counts as a second, and one above a day as a day.
     ///
     /// When two pings in a row get no answer, and nothing else arrives either,
-    /// the connection ends with [`crate::WStompError::PingTimeout`].
+    /// the connection ends with [`crate::WStompError::PingTimeout`]; when a
+    /// frame takes longer than two intervals to send, with
+    /// [`crate::WStompError::WsSend`]. Pings wait behind the frames the client
+    /// sends, so keep the interval well above the time the largest one takes
+    /// to upload.
     ///
     /// ```no_run
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -101,10 +105,17 @@ impl WStompClient {
         self.rx.recv().await
     }
 
-    pub async fn send(&self, value: Message<ToServer>) -> Result<(), SendError<Message<ToServer>>> {
-        self.tx.send(value).await
+    /// Sends a STOMP frame to the server. Fails when the connection has ended,
+    /// and then the error holds the frame, boxed as it is large.
+    pub async fn send(
+        &self,
+        value: Message<ToServer>,
+    ) -> Result<(), Box<SendError<Message<ToServer>>>> {
+        self.tx.send(value).await.map_err(Box::new)
     }
 
+    /// Splits the client into its receiver and sender. Dropping the receiver
+    /// closes the connection, as nobody would hear of its events any more.
     pub fn into_split(self) -> (WStompReceiver, WStompSender) {
         (self.rx, self.tx)
     }
