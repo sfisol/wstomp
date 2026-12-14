@@ -252,9 +252,11 @@ impl<U, R> WStompConfig<U, R> {
     }
 
     /// When [`Self::on_reconnect`] is used to install a reconnection
-    /// callback, sets the maximum retry interval in seconds.
+    /// callback, sets the maximum retry interval in seconds. Each wait is
+    /// spread at random by up to half the interval either way, so that
+    /// clients that lost the same server do not all come back at once.
     ///
-    /// Example: Cap the wait time at 30 seconds.
+    /// Example: Cap the interval at 30 seconds, so waits of 15 to 45.
     pub fn retry_max_interval(mut self, seconds: u64) -> Self {
         self.opts.retry_max_interval = seconds;
         self

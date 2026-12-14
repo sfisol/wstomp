@@ -47,6 +47,11 @@
   nothing else received (it was one interval without a pong). Pings are
   counted, not time measured, so a stall of the client itself, e.g. while
   the app does not take its events, is not taken for a silent server.
+* The reconnect loop spaces its attempts with a backoff of its own, not the
+  `backoff` crate, which is unmaintained (RUSTSEC-2025-0012) and brought in
+  `instant`, unmaintained too, and an old `rand`. The waits are as before,
+  each spread at random by up to half the interval either way, which
+  `WStompConfig::retry_max_interval` now documents.
 
 ### Fixed
 
