@@ -392,6 +392,28 @@ async fn a_connect_header_that_would_break_the_frame_is_refused_before_connectin
     assert!(accepted.is_err(), "the client connected");
 }
 
+#[cfg(feature = "rustls")]
+#[actix_rt::test]
+async fn a_ca_certificate_that_is_not_one_is_a_connect_error() {
+    use rustls::pki_types::CertificateDer;
+
+    // Nothing listens there, so only an error before connecting passes.
+    let config = WStompConfig::new("wss://127.0.0.1:1/".to_owned())
+        .ssl()
+        .ca_certs(vec![CertificateDer::from(b"not a certificate".to_vec())]);
+
+    match config.build_and_connect().await {
+        Err(err @ WStompConnectError::TlsConfig(_)) => {
+            assert!(
+                err.to_string().contains("CA certificate at index 0"),
+                "{err}"
+            )
+        }
+        Err(err) => panic!("{err}"),
+        Ok(_) => panic!("connected"),
+    }
+}
+
 #[actix_rt::test]
 async fn a_connect_frame_from_the_app_that_would_break_is_refused() {
     let (mut client, mut server) = connect().await;
