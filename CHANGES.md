@@ -102,6 +102,8 @@
   client connected without client authentication.
 * A `wss://` or `https://` URL failed with "SSL is not supported" unless
   `WStompConfig::ssl` was set, even with the `rustls` feature.
+* `WStompConnectError::ConnectMessageFailed` read as a receive error,
+  though the CONNECT frame failed to be sent.
 
 ## 0.2.0 - 2026-04-30
 

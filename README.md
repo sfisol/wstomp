@@ -227,7 +227,7 @@ async fn main() {
 
 The connection functions ([`connect`], [`connect_ssl`], etc.) return a `Result<WStompClient, WStompConnectError>`.
 
-Once connected, the `WStompClient::rx` channel produces [`WStompEvent`] items, it may be a message or [`WStompError`].
+Once connected, [`WStompClient::recv`] yields [`WStompEvent`] items, each a message or a [`WStompError`].
 
 * **`WStompConnectError`**: An error that occurs during the initial WebSocket and STOMP `CONNECT` handshake. `InvalidConnectHeader` means a login, passcode, token or other `CONNECT` header holds a CR, LF or NUL, or a header name a colon: `CONNECT` headers are sent unescaped, so it is refused before connecting. `TlsConfig` means the certificates or key given for an SSL connection cannot be used, or a client certificate came without its key.
 

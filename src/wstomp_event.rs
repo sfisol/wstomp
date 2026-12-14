@@ -101,7 +101,7 @@ impl std::fmt::Display for WStompConnectError {
                 status
             ),
             Self::WsClientError(err) => write!(f, "WebSocket connection error: {}", err),
-            Self::ConnectMessageFailed(msg) => write!(f, "WebSocket receive error: {}", msg),
+            Self::ConnectMessageFailed(msg) => write!(f, "Sending the CONNECT frame failed: {msg}"),
             Self::InvalidConnectHeader(name) => write!(
                 f,
                 "CONNECT header {name:?} holds a CR, LF or NUL, or a colon in its name"
