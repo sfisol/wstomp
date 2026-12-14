@@ -71,6 +71,10 @@
   it back.
 * A SEND with NUL bytes in its body carries a `content-length` header,
   without which the broker cut the body at the first NUL.
+* The TLS client of `WStompConfig::ssl` and the `connect_ssl*` helpers uses
+  the rustls crypto provider the app installed, or else aws-lc-rs. Before,
+  it installed aws-lc-rs for the whole process, and panicked when rustls
+  was built with both aws-lc-rs and ring and the app had installed none.
 
 ## 0.2.0 - 2026-04-30
 
