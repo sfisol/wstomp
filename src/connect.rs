@@ -34,6 +34,7 @@ pub enum ReconnectControl {
 
 /// Handle to a running reconnection loop. Dropping it aborts the loop, as
 /// does calling [`Self::abort`] explicitly.
+#[derive(Debug)]
 pub struct WStompReconnectHandle {
     join: actix_rt::task::JoinHandle<()>,
 }
@@ -105,6 +106,8 @@ where
         .await
 }
 
+/// Turns an `awc` WebSocket request into a [`WStompClient`], for a
+/// connection set up with `awc` itself rather than [`WStompConfig`].
 pub trait StompConnect {
     /// Complete request construction and connect to a WebSocket server, returning a StompClient.
     ///

@@ -1,4 +1,4 @@
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{fmt, future::Future, pin::Pin, sync::Arc};
 
 #[cfg(feature = "rustls")]
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -16,6 +16,7 @@ const DEFAULT_MAX_FRAME_SIZE: usize = 64 * 1024;
 /// Marker for a [`WStompConfig`] without a reconnection callback. In this
 /// state [`WStompConfig::build_and_connect`] is a one-shot async method that
 /// resolves to a [`crate::WStompClient`].
+#[derive(Debug)]
 pub struct NoReconnect;
 
 /// Marker for a [`WStompConfig`] with a reconnection callback installed via
@@ -24,6 +25,16 @@ pub struct NoReconnect;
 /// a [`crate::WStompReconnectHandle`].
 pub struct Reconnecting<F>(pub(crate) F);
 
+impl<F> fmt::Debug for Reconnecting<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The callback is a closure, which has nothing to show.
+        f.debug_tuple("Reconnecting").finish_non_exhaustive()
+    }
+}
+
+/// The configuration of a connection: its URL, credentials, TLS, limits
+/// and, with [`WStompConfig::on_reconnect`], how it reconnects. Start it
+/// with [`WStompConfig::new`] and finish it with `build_and_connect`.
 pub struct WStompConfig<U, R = NoReconnect> {
     pub(crate) url: U,
     pub(crate) opts: WStompConfigOpts,
@@ -37,17 +48,28 @@ pub struct WStompConfig<U, R = NoReconnect> {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct WStompConfigOpts {
+    /// Whether to connect with this crate's TLS client, see
+    /// [`WStompConfig::ssl`]
     pub ssl: bool,
+    /// Gives the `Authorization` header of the CONNECT frame, anew for every
+    /// connection attempt
     pub auth_token: Option<AuthTokenFn>,
+    /// The `login` header of the CONNECT frame
     pub login: Option<String>,
+    /// The `passcode` header of the CONNECT frame
     pub passcode: Option<String>,
+    /// The client certificate chain, for certificate authentication
     #[cfg(feature = "rustls")]
     pub cert_chain: Option<Vec<CertificateDer<'static>>>,
+    /// The private key of the client certificate
     #[cfg(feature = "rustls")]
     pub key_der: Option<Arc<PrivateKeyDer<'static>>>,
+    /// CA certificates to trust instead of the webpki roots
     #[cfg(feature = "rustls")]
     pub ca_certs: Option<Vec<CertificateDer<'static>>>,
+    /// Extra headers of the CONNECT frame
     pub additional_headers: Vec<(String, String)>,
+    /// The `awc` client to connect with, instead of one made here
     pub client: Option<awc::Client>,
 
     /// Seconds between WebSocket pings
@@ -58,11 +80,67 @@ pub struct WStompConfigOpts {
     /// in several
     pub max_message_size: usize,
 
-    // Reconnection opts in seconds
+    /// Seconds to wait after the first failed reconnection attempt
     pub retry_initial_interval: u64,
+    /// Longest wait between reconnection attempts, in seconds, before the
+    /// random spread
     pub retry_max_interval: u64,
+    /// What the wait is multiplied by after each failed attempt
     pub retry_multiplier: f64,
+    /// Seconds after which reconnecting is given up, or `None` for never
     pub retry_max_elapsed_time: Option<u64>,
+}
+
+impl fmt::Debug for WStompConfigOpts {
+    // Shows whether a secret is set, never the secret: the passcode, the
+    // token, the private key, and the values of the extra headers, which
+    // may carry credentials too.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn redacted<T>(secret: &Option<T>) -> Option<&'static str> {
+            secret.as_ref().map(|_| "<redacted>")
+        }
+        let header_names: Vec<&str> = self
+            .additional_headers
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+
+        let mut debug = f.debug_struct("WStompConfigOpts");
+        debug
+            .field("ssl", &self.ssl)
+            .field("auth_token", &redacted(&self.auth_token))
+            .field("login", &self.login)
+            .field("passcode", &redacted(&self.passcode));
+        #[cfg(feature = "rustls")]
+        {
+            let count = |certs: &Vec<_>| format!("{} certificates", certs.len());
+            debug
+                .field("cert_chain", &self.cert_chain.as_ref().map(count))
+                .field("key_der", &redacted(&self.key_der))
+                .field("ca_certs", &self.ca_certs.as_ref().map(count));
+        }
+        debug
+            .field("additional_headers", &header_names)
+            .field("client", &self.client.as_ref().map(|_| "<awc::Client>"))
+            .field("ping_interval", &self.ping_interval)
+            .field("max_frame_size", &self.max_frame_size)
+            .field("max_message_size", &self.max_message_size)
+            .field("retry_initial_interval", &self.retry_initial_interval)
+            .field("retry_max_interval", &self.retry_max_interval)
+            .field("retry_multiplier", &self.retry_multiplier)
+            .field("retry_max_elapsed_time", &self.retry_max_elapsed_time)
+            .finish()
+    }
+}
+
+impl<U: fmt::Debug, R: fmt::Debug> fmt::Debug for WStompConfig<U, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WStompConfig")
+            .field("url", &self.url)
+            .field("opts", &self.opts)
+            .field("reconnect", &self.reconnect)
+            .finish()
+    }
 }
 
 impl Default for WStompConfigOpts {
@@ -94,6 +172,8 @@ impl Default for WStompConfigOpts {
 }
 
 impl<U> WStompConfig<U, NoReconnect> {
+    /// Starts the configuration of a connection to `url`, a `ws://` or
+    /// `wss://` URL, with every option at its default.
     pub fn new(url: U) -> Self {
         Self {
             url,
@@ -177,12 +257,16 @@ impl<U, R> WStompConfig<U, R> {
         self
     }
 
+    /// Sets the private key of the client certificate set with
+    /// [`Self::cert`], for certificate authentication. Set both, or neither.
     #[cfg(feature = "rustls")]
     pub fn key(mut self, key: impl Into<Arc<PrivateKeyDer<'static>>>) -> Self {
         self.opts.key_der = Some(key.into());
         self
     }
 
+    /// Trusts these CA certificates when verifying the server, instead of
+    /// the webpki roots.
     #[cfg(feature = "rustls")]
     pub fn ca_certs(mut self, ca_certs: impl Into<Vec<CertificateDer<'static>>>) -> Self {
         self.opts.ca_certs = Some(ca_certs.into());
@@ -286,5 +370,32 @@ impl<U, R> WStompConfig<U, R> {
     pub fn retry_max_elapsed_time(mut self, seconds: u64) -> Self {
         self.opts.retry_max_elapsed_time = Some(seconds);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WStompConfig;
+
+    #[test]
+    fn debug_shows_no_secret() {
+        let config = WStompConfig::new("wss://example.com/ws")
+            .login("guest")
+            .passcode("passcode-1234")
+            .auth_token("token-1234")
+            .add_headers(vec![("x-api-key".to_owned(), "header-1234".to_owned())]);
+        #[cfg(feature = "rustls")]
+        let config = config.key(tokio_rustls::rustls::pki_types::PrivateKeyDer::Pkcs8(
+            b"key-1234".to_vec().into(),
+        ));
+
+        let debug = format!("{config:?}");
+        for secret in ["passcode-1234", "token-1234", "header-1234", "key-1234"] {
+            assert!(!debug.contains(secret), "{secret} in {debug}");
+        }
+        // What is no secret still helps to debug.
+        for shown in ["wss://example.com/ws", "guest", "x-api-key", "<redacted>"] {
+            assert!(debug.contains(shown), "no {shown} in {debug}");
+        }
     }
 }

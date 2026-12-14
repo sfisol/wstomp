@@ -22,6 +22,8 @@
   refused the same way, as `WStompError::StompEncoding`.
 * `WStompConnectError::TlsConfig`: the TLS configuration cannot be built
   from the certificates and key given.
+* `WStompConfigOpts`, `NoReconnect` and `Reconnecting` are exported, and
+  every public type implements `Debug`, with the secrets left out.
 
 ### Changed
 
