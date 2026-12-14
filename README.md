@@ -5,7 +5,7 @@ A STOMP-over-WebSocket client library for Rust, built on top of `awc` and `async
 [![crates.io](https://img.shields.io/crates/v/wstomp)](https://crates.io/crates/wstomp)
 [![Documentation](https://docs.rs/wstomp/badge.svg)](https://docs.rs/wstomp)
 ![MIT or Apache 2.0 licensed](https://img.shields.io/crates/l/wstomp.svg)
-[![Dependency Status](https://deps.rs/crate/wstomp/0.1.0/status.svg)](https://deps.rs/crate/wstomp/0.1.0)
+[![Dependency Status](https://deps.rs/crate/wstomp/0.3.0/status.svg)](https://deps.rs/crate/wstomp/0.3.0)
 [![CI](https://github.com/sfisol/wstomp/actions/workflows/pipeline.yaml/badge.svg)](https://github.com/sfisol/wstomp/actions/workflows/pipeline.yaml)
 [![downloads](https://img.shields.io/crates/d/wstomp.svg)](https://crates.io/crates/wstomp)
 
@@ -22,6 +22,9 @@ This crate provides a simple client to connect to a STOMP-enabled WebSocket serv
   * [`connect_with_pass`]: Login and passcode authentication.
   * [`connect_with_token`]: Authentication using an authorization token header.
   * [`WStompConfig::auth_token_fn`]: Dynamic token provider — refreshes credentials on every (re)connect.
+* Reconnects with exponential backoff once a callback is installed via [`WStompConfig::on_reconnect`].
+* Limits the size of WebSocket frames and messages ([`WStompConfig::max_frame_size`], [`WStompConfig::max_message_size`]), so a server cannot exhaust the memory.
+* Tells the errors that end the connection from those that lose a single frame ([`WStompError::is_fatal`]).
 * `rustls` feature, on by default, for `wss://` connections, over HTTP/1.1 for compatibility with servers like SockJS.
 
 ## Installation
@@ -30,15 +33,15 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-wstomp = "0.2"
+wstomp = "0.3"
 actix-rt = "2.0"
 ```
 
-For SSL support, enable the `rustls` feature:
+The `rustls` feature, for `wss://` connections, is on by default. To build without TLS, turn the default features off:
 
 ```toml
 [dependencies]
-wstomp = { version = "0.2", features = ["rustls"] }
+wstomp = { version = "0.3", default-features = false }
 ```
 
 ## Usage
