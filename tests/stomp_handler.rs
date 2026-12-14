@@ -426,6 +426,38 @@ async fn a_connect_header_that_would_break_the_frame_is_refused_before_connectin
     assert!(accepted.is_err(), "the client connected");
 }
 
+/// Whether a connection attempt failed for want of TLS support.
+fn ssl_not_supported(result: &Result<WStompClient, WStompConnectError>) -> bool {
+    use awc::error::{ConnectError, SendRequestError, WsClientError};
+
+    matches!(
+        result,
+        Err(WStompConnectError::WsClientError(
+            WsClientError::SendRequest(SendRequestError::Connect(ConnectError::SslIsNotSupported))
+        ))
+    )
+}
+
+#[cfg(feature = "rustls")]
+#[actix_rt::test]
+async fn a_wss_url_takes_tls_without_being_told() {
+    // Nothing listens there, so the attempt fails, but only after TLS was
+    // taken up for it.
+    for url in ["wss://127.0.0.1:1/", "https://127.0.0.1:1/"] {
+        let result = wstomp::connect(url).await;
+        assert!(result.is_err(), "{url} connected");
+        assert!(!ssl_not_supported(&result), "{url} found no TLS");
+    }
+}
+
+#[cfg(not(feature = "rustls"))]
+#[actix_rt::test]
+async fn a_wss_url_needs_the_rustls_feature() {
+    assert!(ssl_not_supported(
+        &wstomp::connect("wss://127.0.0.1:1/").await
+    ));
+}
+
 #[cfg(feature = "rustls")]
 #[actix_rt::test]
 async fn a_ca_certificate_that_is_not_one_is_a_connect_error() {

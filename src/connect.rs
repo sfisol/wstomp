@@ -255,10 +255,12 @@ async fn inner_connect(
     opts: WStompConfigOpts,
     auth_token: Option<String>,
 ) -> Result<WStompClient, WStompConnectError> {
+    // awc's default client has no TLS with the awc features this crate
+    // turns on, so a URL that needs TLS takes ours, `ssl` or not.
     #[cfg(feature = "rustls")]
     let client = match opts.client {
         Some(client) => client,
-        None if opts.ssl => {
+        None if opts.ssl || matches!(uri.scheme_str(), Some("wss" | "https")) => {
             crate::connect_ssl::create_ssl_client(opts.cert_chain, opts.key_der, opts.ca_certs)
                 .map_err(WStompConnectError::TlsConfig)?
         }

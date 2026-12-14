@@ -100,6 +100,8 @@
   then ended without a word. A client certificate given without its key, or
   a key without its certificate, is refused the same way; before, the
   client connected without client authentication.
+* A `wss://` or `https://` URL failed with "SSL is not supported" unless
+  `WStompConfig::ssl` was set, even with the `rustls` feature.
 
 ## 0.2.0 - 2026-04-30
 
