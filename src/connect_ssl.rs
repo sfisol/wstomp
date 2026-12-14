@@ -1,7 +1,10 @@
 use actix_http::Uri;
 use awc::{Client, error::HttpError};
 use log::info;
-use rustls::ClientConfig;
+use rustls::{
+    ClientConfig,
+    crypto::{CryptoProvider, aws_lc_rs},
+};
 use std::sync::Arc;
 use tokio_rustls::rustls::{
     RootCertStore,
@@ -108,8 +111,17 @@ pub(crate) fn create_ssl_client(
         );
     }
 
-    // 2. Create a rustls ClientConfig
-    let config_builder = ClientConfig::builder().with_root_certificates(root_store);
+    // 2. Create a rustls ClientConfig, with the crypto provider the app
+    // installed for the process, or else aws-lc-rs, the rustls default.
+    // Unlike the deprecated `ClientConfig::builder`, this neither installs a
+    // provider for the whole process nor panics when rustls is built with two.
+    let provider = CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(aws_lc_rs::default_provider()));
+    let config_builder = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("the crypto provider should support TLS 1.2 or 1.3, as aws-lc-rs does")
+        .with_root_certificates(root_store);
 
     let mut config = if let (Some(cert), Some(key)) = (cert_chain, key_der) {
         match config_builder.with_client_auth_cert(cert, key.clone_key()) {
@@ -129,4 +141,19 @@ pub(crate) fn create_ssl_client(
     let connector = awc::Connector::new().rustls_0_23(Arc::new(config));
 
     Client::builder().connector(connector).finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::crypto::CryptoProvider;
+
+    use super::create_ssl_client;
+
+    #[test]
+    fn leaves_the_process_crypto_provider_to_the_app() {
+        create_ssl_client(None, None, None);
+
+        // Nothing else in this test binary installs one either.
+        assert!(CryptoProvider::get_default().is_none());
+    }
 }
