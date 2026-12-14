@@ -10,6 +10,10 @@ use crate::{WStompConfig, stomp_handler::stomp_handler_task, wstomp_event::WStom
 /// Ping interval of a client made by [`WStompClient::from_framed`].
 pub(crate) const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(20);
 
+/// Largest WebSocket message a client made by [`WStompClient::from_framed`]
+/// accepts, in bytes: 100 MiB, as async-stomp's own limit on a STOMP frame.
+pub(crate) const DEFAULT_MAX_MESSAGE_SIZE: usize = 100 * 1024 * 1024;
+
 /// Shortest ping interval: a shorter one counts as this.
 const MIN_PING_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -43,6 +47,11 @@ impl WStompClient {
     /// This will create a background worker in actix system (on current thread), which will encode and decode STOMP messages for you.
     /// It also manages websocket ping-pong heartbeat, with a ping every 20 seconds
     /// (see [`Self::from_framed_with_ping_interval`] for another interval).
+    ///
+    /// A message over 100 MiB, whether in one frame or in several, is dropped
+    /// and reported as [`crate::WStompError::WsReceive`] with `Overflow`; a
+    /// connection made by [`WStompConfig`] takes its limit from
+    /// [`WStompConfig::max_message_size`].
     ///
     /// NOTE: This method does not perform automatic reconnection.
     /// Install a callback via [WStompConfig::on_reconnect] and call
@@ -79,6 +88,15 @@ impl WStompClient {
         ws_framed: Framed<BoxedSocket, Codec>,
         ping_interval: Duration,
     ) -> Self {
+        Self::spawn(ws_framed, ping_interval, DEFAULT_MAX_MESSAGE_SIZE)
+    }
+
+    /// Spawns the task that handles the connection, and returns its client.
+    pub(crate) fn spawn(
+        ws_framed: Framed<BoxedSocket, Codec>,
+        ping_interval: Duration,
+        max_message_size: usize,
+    ) -> Self {
         let ping_interval = ping_interval.clamp(MIN_PING_INTERVAL, MAX_PING_INTERVAL);
 
         // Channel for you to send STOMP frames to the handler task
@@ -93,6 +111,7 @@ impl WStompClient {
             app_rx,
             stomp_tx,
             ping_interval,
+            max_message_size,
         ));
 
         Self {

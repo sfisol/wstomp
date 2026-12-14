@@ -25,7 +25,8 @@ type WsSink = SplitSink<Framed<BoxedSocket, Codec>, WsMessage>;
 
 /// This is the internal task that manages the connection.
 /// It multiplexes between:
-/// 1. Receiving WebSocket messages (handling Pings, decoding STOMP)
+/// 1. Receiving WebSocket messages (handling Pings, decoding STOMP), each of
+///    at most `max_message_size` bytes
 /// 2. Receiving STOMP frames from your app (encoding, sending)
 /// 3. Sending ping WebSocket frames every `ping_interval`, and ending the
 ///    connection when [`MAX_UNANSWERED_PINGS`] of them in a row get no answer
@@ -35,11 +36,12 @@ pub(crate) async fn stomp_handler_task(
     mut app_rx: Receiver<Message<ToServer>>,
     stomp_tx: Sender<WStompEvent>,
     ping_interval: Duration,
+    max_message_size: usize,
 ) {
     let (mut ws_sink, mut ws_stream) = ws_framed.split();
-    // The codec sees only whole WebSocket messages, already in memory, so its
-    // bound on a frame still growing guards nothing here: an unfinished frame
-    // is `IncompleteStompFrame` whatever its size.
+    // The codec sees only whole WebSocket messages, already in memory and held
+    // to `max_message_size`, so its own bound on a frame still growing guards
+    // nothing: an unfinished frame is `IncompleteStompFrame` whatever its size.
     let mut stomp_codec = ClientCodec::with_max_frame_size(usize::MAX);
     let mut read_buf = BytesMut::new();
     let mut encode_buf = BytesMut::new();
@@ -60,8 +62,8 @@ pub(crate) async fn stomp_handler_task(
     // for it, so the send gets as long as the server may stay silent.
     let send_limit = ping_interval * MAX_UNANSWERED_PINGS;
 
-    // Set when a frame over the size limit was skipped: the rest of the
-    // message it belonged to is skipped too.
+    // Set when a message is dropped, for a frame over the frame size limit or
+    // for growing past `max_message_size`: the rest of it is skipped too.
     let mut skipping_message = false;
 
     loop {
@@ -103,18 +105,21 @@ pub(crate) async fn stomp_handler_task(
                         break;
                     }
                 };
-                let mut finished_reading = false;
-                match ws_frame {
+                // A data frame is a piece of a message: its first, its last,
+                // or the whole of it.
+                let (starts, piece, ends) = match ws_frame {
+                    WsFrame::Text(bytes) | WsFrame::Binary(bytes) => (true, bytes, true),
+                    WsFrame::Continuation(WsItem::FirstText(bytes) | WsItem::FirstBinary(bytes)) => {
+                        (true, bytes, false)
+                    }
+                    WsFrame::Continuation(WsItem::Continue(bytes)) => (false, bytes, false),
+                    WsFrame::Continuation(WsItem::Last(bytes)) => (false, bytes, true),
                     WsFrame::Ping(bytes) => {
                         if let Err(e) = send_ws(&mut ws_sink, WsMessage::Pong(bytes), send_limit).await {
                             let _ = stomp_tx.send(WStompError::WsSend(e).into()).await;
                             break;
                         }
-                    }
-                    WsFrame::Text(bytes) | WsFrame::Binary(bytes) => {
-                        skipping_message = false;
-                        read_buf.extend_from_slice(&bytes);
-                        finished_reading = true;
+                        continue;
                     }
                     WsFrame::Close(reason) => {
                         // A Close must be answered with one (RFC 6455, 5.5.1),
@@ -124,35 +129,31 @@ pub(crate) async fn stomp_handler_task(
                         break;
                     }
                     // Counted as a sign of life above, like every other frame.
-                    WsFrame::Pong(_) => {}
-                    WsFrame::Continuation(item) => {
-                        match item {
-                            WsItem::FirstText(bytes) | WsItem::FirstBinary(bytes) => {
-                                skipping_message = false;
-                                read_buf.clear();
-                                read_buf.extend_from_slice(&bytes);
-                            },
-                            WsItem::Continue(bytes) => {
-                                if !skipping_message {
-                                    read_buf.extend_from_slice(&bytes);
-                                }
-                            },
-                            WsItem::Last(bytes) => {
-                                if skipping_message {
-                                    skipping_message = false;
-                                } else {
-                                    read_buf.extend_from_slice(&bytes);
-                                    finished_reading = true;
-                                }
-                            },
-                        }
+                    WsFrame::Pong(_) => continue,
+                };
+
+                if starts {
+                    read_buf.clear();
+                    skipping_message = false;
+                }
+                if !skipping_message {
+                    // However small its frames, a message may come in any
+                    // number of them, so its size is held to the limit here.
+                    if read_buf.len() + piece.len() > max_message_size {
+                        read_buf.clear();
+                        skipping_message = true;
+                        let _ = stomp_tx.send(WStompError::WsReceive(ProtocolError::Overflow).into()).await;
+                    } else {
+                        read_buf.extend_from_slice(&piece);
                     }
                 }
-
-                if finished_reading
-                    && deliver_frames(&mut stomp_codec, &mut read_buf, &stomp_tx).await.is_break()
-                {
-                    break;
+                if ends {
+                    let dropped = std::mem::replace(&mut skipping_message, false);
+                    if !dropped
+                        && deliver_frames(&mut stomp_codec, &mut read_buf, &stomp_tx).await.is_break()
+                    {
+                        break;
+                    }
                 }
             }
 
