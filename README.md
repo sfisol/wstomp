@@ -22,7 +22,7 @@ This crate provides a simple client to connect to a STOMP-enabled WebSocket serv
   * [`connect_with_pass`]: Login and passcode authentication.
   * [`connect_with_token`]: Authentication using an authorization token header.
   * [`WStompConfig::auth_token_fn`]: Dynamic token provider — refreshes credentials on every (re)connect.
-* Optional `rustls` feature for SSL connections, with helpers that force HTTP/1.1 for compatibility with servers like SockJS.
+* `rustls` feature, on by default, for `wss://` connections, over HTTP/1.1 for compatibility with servers like SockJS.
 
 ## Installation
 
@@ -155,9 +155,9 @@ async fn main() {
 
 ### Connection with SSL (`rustls` feature)
 
-If you are connecting to a `wss://` endpoint and need SSL, use the `rustls` feature and the `connect_ssl_*` helpers.
+With the `rustls` feature, on by default, a `wss://` URL connects over TLS through any of the helpers, the `connect_ssl_*` ones included.
 
-These helpers are specially configured to force HTTP/1.1, which can be necessary for compatibility with some WebSocket servers (like those using SockJS).
+The TLS client speaks HTTP/1.1 only, which can be necessary for compatibility with some WebSocket servers (like those using SockJS).
 
 ```rust,no_run
 # #[cfg(feature = "rustls")] {

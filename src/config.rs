@@ -123,8 +123,10 @@ impl<U, R> WStompConfig<U, R> {
 
     /// Enables TLS/SSL encryption for the connection.
     ///
-    /// When set, the client will attempt to perform a secure handshake
-    /// (typically for `wss://` schemes).
+    /// A `wss://` or `https://` URL turns it on by itself. The client then
+    /// verifies the server against the webpki roots, or the certificates set
+    /// with [`Self::ca_certs`], and speaks HTTP/1.1 only, as servers like
+    /// SockJS need. Takes effect only with the `rustls` feature.
     pub fn ssl(mut self) -> Self {
         self.opts.ssl = true;
         self
