@@ -37,7 +37,10 @@ pub(crate) async fn stomp_handler_task(
     ping_interval: Duration,
 ) {
     let (mut ws_sink, mut ws_stream) = ws_framed.split();
-    let mut stomp_codec = ClientCodec;
+    // The codec sees only whole WebSocket messages, already in memory, so its
+    // bound on a frame still growing guards nothing here: an unfinished frame
+    // is `IncompleteStompFrame` whatever its size.
+    let mut stomp_codec = ClientCodec::with_max_frame_size(usize::MAX);
     let mut read_buf = BytesMut::new();
     let mut encode_buf = BytesMut::new();
 
@@ -156,7 +159,7 @@ pub(crate) async fn stomp_handler_task(
             // Received a STOMP frame from the application (client) to send
             Some(stomp_frame_to_send) = app_rx.recv() => {
                 // Encode the STOMP frame
-                match stomp_codec.encode(stomp_frame_to_send, &mut encode_buf) {
+                match encode_frame(&mut stomp_codec, stomp_frame_to_send, &mut encode_buf) {
                     Ok(_) => {
                         // Send it as a WebSocket Binary message
                         let message = WsMessage::Binary(encode_buf.split().freeze());
@@ -214,6 +217,60 @@ async fn send_ws(
     }
 }
 
+/// Encodes a frame for the server, but refuses a CONNECT frame with a header
+/// that cannot go out as it is (see [`invalid_connect_header`]).
+fn encode_frame(
+    stomp_codec: &mut ClientCodec,
+    message: Message<ToServer>,
+    encode_buf: &mut BytesMut,
+) -> anyhow::Result<()> {
+    if let Some(name) = invalid_connect_header(&message) {
+        anyhow::bail!("CONNECT header {name:?} holds a CR, LF or NUL, or a colon in its name");
+    }
+    stomp_codec.encode(message, encode_buf)
+}
+
+/// Names the first header of a CONNECT frame that cannot go out as it is.
+///
+/// CONNECT headers are sent unescaped, as STOMP 1.2 keeps them for STOMP 1.0.
+/// A CR or LF in one would end it early, and pass what follows for headers or
+/// even frames of the sender's making; a NUL ends the frame for some servers;
+/// and a colon in a name would move where its value starts. Only the name is
+/// returned, as the value may be a secret.
+pub(crate) fn invalid_connect_header(message: &Message<ToServer>) -> Option<String> {
+    // No `..`: a field added to CONNECT must be checked here too.
+    let ToServer::Connect {
+        accept_version,
+        host,
+        login,
+        passcode,
+        heartbeat: _,
+    } = &message.content
+    else {
+        return None;
+    };
+    let breaks_frame = |bytes: &[u8]| bytes.iter().any(|b| matches!(b, b'\r' | b'\n' | b'\0'));
+
+    let fields = [
+        ("accept-version", Some(accept_version)),
+        ("host", Some(host)),
+        ("login", login.as_ref()),
+        ("passcode", passcode.as_ref()),
+    ];
+    let field = fields
+        .into_iter()
+        .find(|(_, value)| value.is_some_and(|value| breaks_frame(value.as_bytes())))
+        .map(|(name, _)| name.to_owned());
+
+    field.or_else(|| {
+        message
+            .extra_headers
+            .iter()
+            .find(|(name, value)| name.contains(&b':') || breaks_frame(name) || breaks_frame(value))
+            .map(|(name, _)| String::from_utf8_lossy(name).into_owned())
+    })
+}
+
 /// Hands the app every STOMP frame of the whole WebSocket message in
 /// `read_buf`, which is empty afterwards. Breaks when the connection must end.
 async fn deliver_frames(
@@ -259,5 +316,65 @@ async fn deliver_frames(
                 return ControlFlow::Break(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_stomp::{Message, ToServer, client::Connector};
+
+    use super::invalid_connect_header;
+
+    fn connect(login: &str, headers: &[(&str, &str)]) -> Message<ToServer> {
+        let headers = headers
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        Connector::builder()
+            .server("127.0.0.1:61613")
+            .virtualhost("/")
+            .login(login.to_owned())
+            .headers(headers)
+            .msg()
+    }
+
+    #[test]
+    fn names_a_connect_header_that_would_break_the_frame() {
+        for (message, name) in [
+            (connect("guest\npasscode:guest", &[]), "login"),
+            (connect("guest\r", &[]), "login"),
+            (connect("guest\0", &[]), "login"),
+            (
+                connect("guest", &[("Authorization", "token\n")]),
+                "Authorization",
+            ),
+            (
+                connect("guest", &[("x-id\nlogin:admin", "1")]),
+                "x-id\nlogin:admin",
+            ),
+            (
+                connect("guest", &[("passcode:guest", "1")]),
+                "passcode:guest",
+            ),
+        ] {
+            assert_eq!(invalid_connect_header(&message).as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    fn leaves_colons_and_backslashes_in_connect_values() {
+        let message = connect("DOMAIN\\user", &[("Authorization", "Bearer a:b\\c")]);
+        assert_eq!(invalid_connect_header(&message), None);
+    }
+
+    #[test]
+    fn leaves_other_frames_to_the_codec_which_escapes_them() {
+        let message = ToServer::Send {
+            destination: "/q\n".to_owned(),
+            transaction: None,
+            headers: Some(vec![("x:y\n".to_owned(), "a\r\nb".to_owned())]),
+            body: Some(b"\0".to_vec()),
+        };
+        assert_eq!(invalid_connect_header(&message.into()), None);
     }
 }

@@ -12,9 +12,24 @@
 * `WStompConfig::max_frame_size` sets the largest WebSocket frame the client
   accepts, 64 KiB by default as in `awc`.
 * `WStompError::is_fatal`, whether the connection is gone after the error.
+* `WStompConnectError::InvalidConnectHeader`: a login, passcode, token or
+  other CONNECT header that holds a CR, LF or NUL, or a header name that
+  holds a colon, is refused before connecting. CONNECT headers are sent
+  unescaped, so such a byte would break the frame, or let the rest pass for
+  headers or frames of its own. A CONNECT frame the app sends itself is
+  refused the same way, as `WStompError::StompEncoding`.
 
 ### Changed
 
+* `async-stomp` 0.7, which `wstomp::stomp` re-exports. Changes there that
+  may need changes in code: `FromServer::Message` has an `ack` field, the
+  value to acknowledge the message with in STOMP 1.2, which may differ from
+  `message_id`; `ClientCodec` is made with `ClientCodec::new()`; `Connector`
+  and `Subscriber` are plain builders, no longer made with `typed-builder`.
+* Login, passcode, token and other CONNECT headers are sent as they are, as
+  STOMP 1.2 requires. Before, they were escaped, so a `:` or `\` in them
+  reached the server altered. Headers of the CONNECTED frame are read as
+  they are too.
 * `WStompClient::send` returns its `SendError` boxed, as it is large.
 * `WStompError::IncompleteStompFrame` no longer ends the connection: only the
   incomplete data is dropped, as documented.
@@ -47,6 +62,15 @@
   server that stopped reading went unnoticed while a send was stuck.
 * A failed send of an app frame is reported as `WStompError::WsSend`, not
   `WStompError::WsReceive`.
+* A frame with a header that is not valid UTF-8, which a broker may pass on
+  from any publisher, is reported as `WStompError::StompDecoding`. Before,
+  it panicked the connection's task: the connection ended without an event,
+  and in a build with `panic = "abort"` so did the process.
+* A SEND in a transaction is bound to it. Its `transaction` header went out
+  as `id`, so the message was published at once, and an ABORT did not take
+  it back.
+* A SEND with NUL bytes in its body carries a `content-length` header,
+  without which the broker cut the body at the first NUL.
 
 ## 0.2.0 - 2026-04-30
 

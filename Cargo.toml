@@ -26,7 +26,7 @@ actix-codec = "0.5"
 actix-http = "3"
 actix-rt = "2"
 anyhow = "1"
-async-stomp = "0.6"
+async-stomp = "0.7"
 awc = { version = "3.8", default-features = false }
 backoff = { version = "0.4", features = ["tokio"] }
 bytes = "1"
