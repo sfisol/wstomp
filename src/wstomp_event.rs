@@ -9,6 +9,10 @@ use tokio::sync::mpsc::error::SendError;
 pub enum WStompConnectError {
     WsClientError(WsClientError),
     ConnectMessageFailed(Box<SendError<Message<ToServer>>>),
+    /// A CONNECT header, named here, holds a CR, LF or NUL, or a colon in its
+    /// name. CONNECT headers are sent unescaped, so it would break the frame:
+    /// nothing was sent.
+    InvalidConnectHeader(String),
     ReconnectionLimit,
 }
 
@@ -36,7 +40,9 @@ pub enum WStompError {
     WsSend(WsProtocolError),
     /// Error while decoding (receiving) STOMP message (from async-stomp)
     StompDecoding(anyhow::Error),
-    /// Error while encoding (sending) STOMP message (from async-stomp)
+    /// Error while encoding (sending) STOMP message: a CONNECT frame with a
+    /// header that cannot be sent (see
+    /// [`WStompConnectError::InvalidConnectHeader`])
     StompEncoding(anyhow::Error),
     /// Incomplete STOMP frame received through WebSocket
     ///
@@ -83,6 +89,10 @@ impl std::fmt::Display for WStompConnectError {
             ),
             Self::WsClientError(err) => write!(f, "WebSocket connection error: {}", err),
             Self::ConnectMessageFailed(msg) => write!(f, "WebSocket receive error: {}", msg),
+            Self::InvalidConnectHeader(name) => write!(
+                f,
+                "CONNECT header {name:?} holds a CR, LF or NUL, or a colon in its name"
+            ),
             Self::ReconnectionLimit => write!(f, "Reconnection retry limit reached"),
         }
     }

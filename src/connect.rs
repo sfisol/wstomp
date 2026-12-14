@@ -11,6 +11,7 @@ use tokio::time::sleep;
 use crate::{
     WStompClient, WStompConfig, WStompConnectError,
     config::{NoReconnect, Reconnecting, WStompConfigOpts},
+    stomp_handler::invalid_connect_header,
 };
 
 /// Signal returned by the reconnection callback to control what the
@@ -275,16 +276,6 @@ async fn inner_connect(
         headers.extend(headers_for_token(auth_token));
     }
 
-    let (_response, framed_connection) = client
-        .ws::<Uri>(uri)
-        .max_frame_size(opts.max_frame_size)
-        .connect()
-        .await
-        .map_err(WStompConnectError::WsClientError)?;
-    let ping_interval = Duration::from_secs(opts.ping_interval);
-    let stomp_client =
-        WStompClient::from_framed_with_ping_interval(framed_connection, ping_interval);
-
     let connect_msg = Connector::builder()
         .server(authority.clone())
         .virtualhost(authority)
@@ -299,6 +290,22 @@ async fn inner_connect(
     } else {
         connect_msg.msg()
     };
+
+    // The handler would refuse the frame too, but by then the connection
+    // would be open, and would never get its CONNECT.
+    if let Some(name) = invalid_connect_header(&connect_msg) {
+        return Err(WStompConnectError::InvalidConnectHeader(name));
+    }
+
+    let (_response, framed_connection) = client
+        .ws::<Uri>(uri)
+        .max_frame_size(opts.max_frame_size)
+        .connect()
+        .await
+        .map_err(WStompConnectError::WsClientError)?;
+    let ping_interval = Duration::from_secs(opts.ping_interval);
+    let stomp_client =
+        WStompClient::from_framed_with_ping_interval(framed_connection, ping_interval);
 
     stomp_client
         .send(connect_msg)

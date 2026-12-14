@@ -10,8 +10,8 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 use wstomp::{
-    WStompClient, WStompConfig, WStompError, WStompEvent,
-    stomp::{FromServer, Message, ToServer},
+    WStompClient, WStompConfig, WStompConnectError, WStompError, WStompEvent,
+    stomp::{FromServer, Message, ToServer, client::Connector},
 };
 
 /// Well below the 20 s ping interval, so an event within it comes from the
@@ -161,6 +161,20 @@ async fn read_close(server: &mut TcpStream) -> Vec<u8> {
             .expect("no Close frame before the timeout")
             .expect("connection ended before a Close frame");
         if head & 0x0F == 0x8 {
+            return payload;
+        }
+    }
+}
+
+/// Skips the client's frames up to its next whole binary message, which holds
+/// STOMP, and returns its payload.
+async fn read_stomp(server: &mut TcpStream) -> Vec<u8> {
+    loop {
+        let (head, payload) = timeout(EVENT_TIMEOUT, read_frame(server))
+            .await
+            .expect("no STOMP frame before the timeout")
+            .expect("connection ended before a STOMP frame");
+        if head == 0x82 {
             return payload;
         }
     }
@@ -327,6 +341,85 @@ async fn an_incomplete_stomp_frame_is_dropped_and_the_connection_stays() {
         other => panic!("{other:?}"),
     }
     assert_receipt(&next_event(&mut client).await, 2);
+}
+
+#[actix_rt::test]
+async fn reports_a_header_that_is_not_utf8() {
+    let (mut client, mut server) = connect().await;
+
+    // Headers are UTF-8 by the spec. A broker passes on whatever a publisher
+    // set, so these bytes need not even come from the server itself.
+    let message = b"MESSAGE\ndestination:/q\nmessage-id:1\nsubscription:0\nx-bin:\xff\xfe\n\n\0";
+    server.write_all(&frame(0x82, message)).await.unwrap();
+
+    let event = next_event(&mut client).await;
+    assert!(
+        matches!(event, WStompEvent::Error(WStompError::StompDecoding(_))),
+        "{event:?}"
+    );
+}
+
+#[actix_rt::test]
+async fn credentials_reach_the_server_as_they_are() {
+    let (_client, mut server) =
+        connect_with(|config| config.login("DOMAIN\\user").passcode("pa:ss\\word")).await;
+
+    // CONNECT headers are not escaped (STOMP 1.2, "Value Encoding").
+    let connect = String::from_utf8(read_stomp(&mut server).await).unwrap();
+    assert!(connect.starts_with("CONNECT\n"), "{connect:?}");
+    assert!(connect.contains("\nlogin:DOMAIN\\user\n"), "{connect:?}");
+    assert!(connect.contains("\npasscode:pa:ss\\word\n"), "{connect:?}");
+}
+
+#[actix_rt::test]
+async fn a_connect_header_that_would_break_the_frame_is_refused_before_connecting() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/", listener.local_addr().unwrap());
+
+    // Sent as it is, the token would end its line, and the rest would pass
+    // for a header of its own.
+    let config = WStompConfig::new(url).auth_token("token\nlogin:admin");
+    let result = timeout(EVENT_TIMEOUT, config.build_and_connect())
+        .await
+        .expect("no result before the timeout");
+
+    match result {
+        Err(WStompConnectError::InvalidConnectHeader(name)) => assert_eq!(name, "Authorization"),
+        Err(err) => panic!("{err}"),
+        Ok(_) => panic!("connected"),
+    }
+    let accepted = timeout(Duration::from_millis(100), listener.accept()).await;
+    assert!(accepted.is_err(), "the client connected");
+}
+
+#[actix_rt::test]
+async fn a_connect_frame_from_the_app_that_would_break_is_refused() {
+    let (mut client, mut server) = connect().await;
+
+    // The NUL would end the CONNECT frame early, and what follows it would
+    // pass for a SEND of its own.
+    let connect = Connector::builder()
+        .server("127.0.0.1:61613")
+        .virtualhost("/")
+        .headers(vec![(
+            "x-id".to_owned(),
+            "1\n\n\0SEND\ndestination:/q\n\n".to_owned(),
+        )])
+        .msg();
+    client.send(connect).await.unwrap();
+    client
+        .send(ToServer::Disconnect { receipt: None }.into())
+        .await
+        .unwrap();
+
+    match &next_event(&mut client).await {
+        WStompEvent::Error(err @ WStompError::StompEncoding(_)) => {
+            assert!(!err.is_fatal(), "{err}")
+        }
+        other => panic!("{other:?}"),
+    }
+    // Nothing of the CONNECT frame went out, only the frame after it.
+    assert_eq!(read_stomp(&mut server).await, b"DISCONNECT\n\n\0");
 }
 
 #[actix_rt::test]

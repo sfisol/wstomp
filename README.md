@@ -227,7 +227,7 @@ The connection functions ([`connect`], [`connect_ssl`], etc.) return a `Result<W
 
 Once connected, the `WStompClient::rx` channel produces [`WStompEvent`] items, it may be a message or [`WStompError`].
 
-* **`WStompConnectError`**: An error that occurs during the initial WebSocket and STOMP `CONNECT` handshake.
+* **`WStompConnectError`**: An error that occurs during the initial WebSocket and STOMP `CONNECT` handshake. `InvalidConnectHeader` means a login, passcode, token or other `CONNECT` header holds a CR, LF or NUL, or a header name a colon: `CONNECT` headers are sent unescaped, so it is refused before connecting.
 
 * **`WStompError`**: An error that occurs *after* a successful connection.
   * `WsReceive` / `WsSend`: A WebSocket protocol error. `WsReceive` with `Overflow` means a message in a frame over the size limit (64 KiB, or as set with `WStompConfig::max_frame_size`) was dropped; the connection stays up. `WsSend` with a `TimedOut` I/O error means a frame took longer than two ping intervals to send.
