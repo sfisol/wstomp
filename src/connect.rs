@@ -259,6 +259,7 @@ async fn inner_connect(
         Some(client) => client,
         None if opts.ssl => {
             crate::connect_ssl::create_ssl_client(opts.cert_chain, opts.key_der, opts.ca_certs)
+                .map_err(WStompConnectError::TlsConfig)?
         }
         None => awc::Client::default(),
     };

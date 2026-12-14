@@ -13,6 +13,10 @@ pub enum WStompConnectError {
     /// name. CONNECT headers are sent unescaped, so it would break the frame:
     /// nothing was sent.
     InvalidConnectHeader(String),
+    /// The TLS configuration cannot be built: a CA certificate, or the client
+    /// certificate and key, that rustls cannot use, or only one of the client
+    /// certificate and its key. Only with the `rustls` feature.
+    TlsConfig(anyhow::Error),
     ReconnectionLimit,
 }
 
@@ -94,6 +98,7 @@ impl std::fmt::Display for WStompConnectError {
                 f,
                 "CONNECT header {name:?} holds a CR, LF or NUL, or a colon in its name"
             ),
+            Self::TlsConfig(err) => write!(f, "TLS configuration error: {err:#}"),
             Self::ReconnectionLimit => write!(f, "Reconnection retry limit reached"),
         }
     }

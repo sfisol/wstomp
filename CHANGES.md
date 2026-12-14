@@ -20,6 +20,8 @@
   unescaped, so such a byte would break the frame, or let the rest pass for
   headers or frames of its own. A CONNECT frame the app sends itself is
   refused the same way, as `WStompError::StompEncoding`.
+* `WStompConnectError::TlsConfig`: the TLS configuration cannot be built
+  from the certificates and key given.
 
 ### Changed
 
@@ -80,6 +82,12 @@
   the rustls crypto provider the app installed, or else aws-lc-rs. Before,
   it installed aws-lc-rs for the whole process, and panicked when rustls
   was built with both aws-lc-rs and ring and the app had installed none.
+* A CA certificate, or a client certificate and key, that rustls cannot use
+  is reported as `WStompConnectError::TlsConfig`. Before, it panicked the
+  caller's task or, with a reconnect callback, the reconnect loop, which
+  then ended without a word. A client certificate given without its key, or
+  a key without its certificate, is refused the same way; before, the
+  client connected without client authentication.
 
 ## 0.2.0 - 2026-04-30
 
