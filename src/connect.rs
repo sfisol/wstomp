@@ -17,6 +17,7 @@ use crate::{
 /// Signal returned by the reconnection callback to control what the
 /// reconnection loop does next.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum ReconnectControl {
     /// Reconnect using the normal exponential-backoff schedule. Short-lived
     /// sessions (closed within one `retry_initial_interval`) are treated as

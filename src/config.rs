@@ -30,7 +30,12 @@ pub struct WStompConfig<U, R = NoReconnect> {
     pub(crate) reconnect: R,
 }
 
+/// Options of a [`WStompConfig`], set with its builder methods and read with
+/// [`WStompConfig::get_opts`]. Being `#[non_exhaustive]`, it cannot be built
+/// with a struct literal outside this crate, so new options are no breaking
+/// change.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct WStompConfigOpts {
     pub ssl: bool,
     pub auth_token: Option<AuthTokenFn>,

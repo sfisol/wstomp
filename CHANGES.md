@@ -25,6 +25,8 @@
 
 ### Changed
 
+* `WStompError`, `WStompEvent`, `WStompConnectError`, `ReconnectControl` and
+  `WStompConfigOpts` are `#[non_exhaustive]`: match them with a wildcard arm.
 * `async-stomp` 0.7, which `wstomp::stomp` re-exports. Changes there that
   may need changes in code: `FromServer::Message` has an `ack` field, the
   value to acknowledge the message with in STOMP 1.2, which may differ from
