@@ -49,6 +49,9 @@ pub struct WStompConfigOpts {
     pub ping_interval: u64,
     /// Largest WebSocket frame accepted, in bytes
     pub max_frame_size: usize,
+    /// Largest WebSocket message accepted, in bytes, whether in one frame or
+    /// in several
+    pub max_message_size: usize,
 
     // Reconnection opts in seconds
     pub retry_initial_interval: u64,
@@ -75,6 +78,7 @@ impl Default for WStompConfigOpts {
 
             ping_interval: crate::client::DEFAULT_PING_INTERVAL.as_secs(),
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
+            max_message_size: crate::client::DEFAULT_MAX_MESSAGE_SIZE,
 
             retry_initial_interval: 3,
             retry_max_interval: 60,
@@ -217,9 +221,24 @@ impl<U, R> WStompConfig<U, R> {
     ///
     /// A message in a larger frame is dropped and reported as
     /// [`crate::WStompError::WsReceive`] with `Overflow`, which does not end
-    /// the connection.
+    /// the connection. A message in several frames is held to this frame by
+    /// frame, and as a whole to [`Self::max_message_size`].
     pub fn max_frame_size(mut self, bytes: usize) -> Self {
         self.opts.max_frame_size = bytes;
+        self
+    }
+
+    /// Sets the largest WebSocket message, in bytes, the client accepts,
+    /// whether it comes in one frame or in several. Defaults to 100 MiB, as
+    /// async-stomp's own limit on a STOMP frame.
+    ///
+    /// A larger message is dropped whole and reported as
+    /// [`crate::WStompError::WsReceive`] with `Overflow`, which does not end
+    /// the connection. This bounds the memory a message takes, which
+    /// [`Self::max_frame_size`] alone does not: a server may split a message
+    /// into any number of frames.
+    pub fn max_message_size(mut self, bytes: usize) -> Self {
+        self.opts.max_message_size = bytes;
         self
     }
 

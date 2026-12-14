@@ -526,6 +526,54 @@ async fn a_fragmented_message_over_the_size_limit_is_dropped_whole() {
 }
 
 #[actix_rt::test]
+async fn a_message_growing_past_the_message_size_limit_is_dropped_whole() {
+    let (mut client, mut server) = connect_with(|config| config.max_message_size(64)).await;
+
+    // Each frame is small, the message they make up is not. Were the last
+    // fragment not skipped, its NUL alone would be a STOMP frame gone wrong.
+    server
+        .write_all(&frame(0x02, b"RECEIPT\nreceipt-id:"))
+        .await
+        .unwrap();
+    server.write_all(&frame(0x00, &[b'1'; 50])).await.unwrap();
+    server.write_all(&frame(0x80, b"\n\n\0")).await.unwrap();
+    server.write_all(&receipt(2)).await.unwrap();
+
+    assert_overflow(&next_event(&mut client).await);
+    assert_receipt(&next_event(&mut client).await, 2);
+}
+
+#[actix_rt::test]
+async fn a_message_in_one_frame_is_held_to_the_message_size_limit_too() {
+    // The size of `receipt(2)`, which is let through.
+    let (mut client, mut server) = connect_with(|config| config.max_message_size(23)).await;
+
+    // Well within the frame size limit.
+    server
+        .write_all(&frame(0x82, b"RECEIPT\nreceipt-id:dropped\n\n\0"))
+        .await
+        .unwrap();
+    server.write_all(&receipt(2)).await.unwrap();
+
+    assert_overflow(&next_event(&mut client).await);
+    assert_receipt(&next_event(&mut client).await, 2);
+}
+
+#[actix_rt::test]
+async fn a_fragmented_message_is_put_together() {
+    let (mut client, mut server) = connect().await;
+
+    server
+        .write_all(&frame(0x02, b"RECEIPT\nrec"))
+        .await
+        .unwrap();
+    server.write_all(&frame(0x00, b"eipt-id:")).await.unwrap();
+    server.write_all(&frame(0x80, b"1\n\n\0")).await.unwrap();
+
+    assert_receipt(&next_event(&mut client).await, 1);
+}
+
+#[actix_rt::test]
 async fn a_larger_frame_size_limit_lets_a_big_message_through() {
     let (mut client, mut server) =
         connect_with(|config| config.max_frame_size(OVERSIZED + 1024)).await;

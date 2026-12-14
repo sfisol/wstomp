@@ -67,8 +67,9 @@ impl WStompError {
     /// except those that lose a single frame or message:
     /// [`Self::StompEncoding`], the frame the app tried to send;
     /// [`Self::IncompleteStompFrame`], data that was not a whole STOMP frame;
-    /// and [`Self::WsReceive`] with [`WsProtocolError::Overflow`], a message in
-    /// a frame over the size limit (see [`crate::WStompConfig::max_frame_size`]).
+    /// and [`Self::WsReceive`] with [`WsProtocolError::Overflow`], a message
+    /// over a size limit (see [`crate::WStompConfig::max_frame_size`] and
+    /// [`crate::WStompConfig::max_message_size`]).
     pub fn is_fatal(&self) -> bool {
         !matches!(
             self,

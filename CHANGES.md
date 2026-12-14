@@ -11,6 +11,8 @@
   connection made with `awc` directly.
 * `WStompConfig::max_frame_size` sets the largest WebSocket frame the client
   accepts, 64 KiB by default as in `awc`.
+* `WStompConfig::max_message_size` sets the largest WebSocket message the
+  client accepts, in one frame or several, 100 MiB by default.
 * `WStompError::is_fatal`, whether the connection is gone after the error.
 * `WStompConnectError::InvalidConnectHeader`: a login, passcode, token or
   other CONNECT header that holds a CR, LF or NUL, or a header name that
@@ -50,6 +52,9 @@
   `WStompError::WsReceive` with `Overflow`, which does not end the
   connection. Before, it was dropped without a word, and the frames after it
   waited for the next ping.
+* A message in many frames, each within the frame size limit, is held as a
+  whole to `WStompConfig::max_message_size`. Before, the client gathered its
+  frames without limit, so a server could make it run out of memory.
 * Every STOMP frame in a WebSocket message reaches the app, not only the
   first. EOLs between frames are skipped, and so is a heart-beat, an EOL
   alone, which ended the connection as an incomplete frame.
