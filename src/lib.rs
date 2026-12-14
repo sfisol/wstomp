@@ -1,7 +1,8 @@
 #![doc = pretty_readme::docify!("README.md", "https://docs.rs/wstomp/latest/wstomp/", "./")]
+#![warn(missing_docs, missing_debug_implementations)]
 
 mod config;
-pub use config::{AuthTokenFn, WStompConfig};
+pub use config::{AuthTokenFn, NoReconnect, Reconnecting, WStompConfig, WStompConfigOpts};
 
 mod client;
 pub use client::{WStompClient, WStompReceiver, WStompSender};
@@ -25,7 +26,8 @@ pub use connect_ssl::{
 pub mod wstomp_event;
 pub use wstomp_event::{WStompConnectError, WStompError, WStompEvent};
 
-// # Re-export stomp structs
+/// The STOMP frame types and builders of [`async_stomp`], re-exported, such
+/// as [`stomp::client::Subscriber`].
 pub mod stomp {
     pub use async_stomp::*;
 }

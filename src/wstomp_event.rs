@@ -1,3 +1,6 @@
+//! The events a [`WStompClient`](crate::WStompClient) yields, and the errors
+//! of connecting and of a connection.
+
 use async_stomp::{FromServer, Message, ToServer};
 use awc::{
     error::{WsClientError, WsProtocolError},
@@ -5,10 +8,16 @@ use awc::{
 };
 use tokio::sync::mpsc::error::SendError;
 
+/// An error of connecting: of the WebSocket handshake, the CONNECT frame or
+/// the TLS configuration, or the end of the reconnection attempts.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum WStompConnectError {
+    /// The WebSocket connection failed, or the server refused the upgrade
+    /// (from awc)
     WsClientError(WsClientError),
+    /// The CONNECT frame could not be handed over, as the connection had
+    /// already ended. Holds the frame.
     ConnectMessageFailed(Box<SendError<Message<ToServer>>>),
     /// A CONNECT header, named here, holds a CR, LF or NUL, or a colon in its
     /// name. CONNECT headers are sent unescaped, so it would break the frame:
@@ -18,6 +27,7 @@ pub enum WStompConnectError {
     /// certificate and key, that rustls cannot use, or only one of the client
     /// certificate and its key. Only with the `rustls` feature.
     TlsConfig(anyhow::Error),
+    /// The reconnection loop gave up, as `retry_max_elapsed_time` was up
     ReconnectionLimit,
 }
 

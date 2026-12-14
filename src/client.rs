@@ -21,10 +21,15 @@ const MIN_PING_INTERVAL: Duration = Duration::from_secs(1);
 /// arithmetic can overflow.
 const MAX_PING_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The sending half of a [`WStompClient`] split with
+/// [`WStompClient::into_split`]: STOMP frames go to the server through it.
 pub type WStompSender = Sender<Message<ToServer>>;
+/// The receiving half of a [`WStompClient`] split with
+/// [`WStompClient::into_split`]: the events of the connection come out of it.
 pub type WStompReceiver = Receiver<WStompEvent>;
 
 /// Your client which reads websocket and produces STOMP messages. Also takes STOMP messages from you and sends it through websocket
+#[derive(Debug)]
 pub struct WStompClient {
     /// Send STOMP frames to the server with this.
     tx: WStompSender,
@@ -33,6 +38,8 @@ pub struct WStompClient {
 }
 
 impl WStompClient {
+    /// Starts the configuration of a connection to `url`, the same as
+    /// [`WStompConfig::new`].
     pub fn builder<U>(url: U) -> WStompConfig<U>
     where
         Uri: TryFrom<U>,
@@ -120,6 +127,9 @@ impl WStompClient {
         }
     }
 
+    /// Waits for the next event of the connection: a STOMP frame from the
+    /// server, or an error. `None` once the connection is over and its last
+    /// event has been taken.
     pub async fn recv(&mut self) -> Option<WStompEvent> {
         self.rx.recv().await
     }
