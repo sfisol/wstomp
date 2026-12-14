@@ -4,12 +4,12 @@ use awc::{
     error::{HttpError, WsClientError},
     ws::WebsocketsRequest,
 };
-use backoff::{ExponentialBackoffBuilder, backoff::Backoff};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
 use crate::{
     WStompClient, WStompConfig, WStompConnectError,
+    backoff::ExponentialBackoff,
     config::{NoReconnect, Reconnecting, WStompConfigOpts},
     stomp_handler::invalid_connect_header,
 };
@@ -192,12 +192,12 @@ where
             WStompConnectError::WsClientError(WsClientError::from(err))
         })?;
 
-        let mut backoff = ExponentialBackoffBuilder::new()
-            .with_initial_interval(Duration::from_secs(opts.retry_initial_interval))
-            .with_max_interval(Duration::from_secs(opts.retry_max_interval))
-            .with_multiplier(opts.retry_multiplier)
-            .with_max_elapsed_time(opts.retry_max_elapsed_time.map(Duration::from_secs))
-            .build();
+        let mut backoff = ExponentialBackoff::new(
+            Duration::from_secs(opts.retry_initial_interval),
+            Duration::from_secs(opts.retry_max_interval),
+            opts.retry_multiplier,
+            opts.retry_max_elapsed_time.map(Duration::from_secs),
+        );
 
         // A session that closes faster than retry_initial_interval is treated
         // as a failure for backoff purposes — prevents tight reconnect loops

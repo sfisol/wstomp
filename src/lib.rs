@@ -12,6 +12,7 @@ pub use connect::{
     connect_with_token,
 };
 
+mod backoff;
 mod stomp_handler;
 
 #[cfg(feature = "rustls")]
