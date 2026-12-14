@@ -6,7 +6,7 @@ use async_stomp::{Message, ToServer, client::ClientCodec};
 use awc::BoxedSocket;
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
-use std::{io, ops::ControlFlow, time::Duration};
+use std::{io, time::Duration};
 use tokio::{
     select,
     sync::mpsc::{Receiver, Sender},
@@ -149,10 +149,8 @@ pub(crate) async fn stomp_handler_task(
                 }
                 if ends {
                     let dropped = std::mem::replace(&mut skipping_message, false);
-                    if !dropped
-                        && deliver_frames(&mut stomp_codec, &mut read_buf, &stomp_tx).await.is_break()
-                    {
-                        break;
+                    if !dropped {
+                        deliver_frames(&mut stomp_codec, &mut read_buf, &stomp_tx).await;
                     }
                 }
             }
@@ -273,12 +271,13 @@ pub(crate) fn invalid_connect_header(message: &Message<ToServer>) -> Option<Stri
 }
 
 /// Hands the app every STOMP frame of the whole WebSocket message in
-/// `read_buf`, which is empty afterwards. Breaks when the connection must end.
+/// `read_buf`, which is empty afterwards. A WebSocket message stands on its
+/// own, so nothing in one, however malformed, ends the connection.
 async fn deliver_frames(
     stomp_codec: &mut ClientCodec,
     read_buf: &mut BytesMut,
     stomp_tx: &Sender<WStompEvent>,
-) -> ControlFlow<()> {
+) {
     loop {
         // STOMP allows EOLs between frames, and a server sends one alone as a
         // heart-beat.
@@ -288,9 +287,10 @@ async fn deliver_frames(
             .count();
         read_buf.advance(eols);
         if read_buf.is_empty() {
-            return ControlFlow::Continue(());
+            return;
         }
 
+        let unread = read_buf.len();
         match stomp_codec.decode(read_buf) {
             Ok(Some(stomp_frame)) => {
                 if stomp_tx
@@ -300,7 +300,7 @@ async fn deliver_frames(
                 {
                     // The app is gone, so the handler closes the connection.
                     read_buf.clear();
-                    return ControlFlow::Continue(());
+                    return;
                 }
             }
             Ok(None) => {
@@ -310,11 +310,17 @@ async fn deliver_frames(
                 let _ = stomp_tx
                     .send(WStompError::IncompleteStompFrame.into())
                     .await;
-                return ControlFlow::Continue(());
+                return;
             }
             Err(e) => {
+                // A frame that parsed but makes no sense has been consumed, so
+                // the frames after it are still in step. After one that did
+                // not parse, where the next one starts is anybody's guess, so
+                // the rest of the message goes.
+                if read_buf.len() == unread {
+                    read_buf.clear();
+                }
                 let _ = stomp_tx.send(WStompError::StompDecoding(e).into()).await;
-                return ControlFlow::Break(());
             }
         }
     }

@@ -37,6 +37,11 @@
 * `WStompClient::send` returns its `SendError` boxed, as it is large.
 * `WStompError::IncompleteStompFrame` no longer ends the connection: only the
   incomplete data is dropped, as documented.
+* `WStompError::StompDecoding` no longer ends the connection either: only the
+  frame that cannot be decoded is dropped, or, when it does not even parse,
+  the rest of the WebSocket message it came in. Before, a message the client
+  could not read, redelivered by the broker on every reconnect, kept the
+  client from ever staying connected.
 * Any frame from the server counts as a sign of life, not only a pong, and
   `PingTimeout` comes only after two pings in a row with no answer and
   nothing else received (it was one interval without a pong). Pings are

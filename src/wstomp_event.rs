@@ -43,6 +43,9 @@ pub enum WStompError {
     /// Error during sending websocket frames (from awc)
     WsSend(WsProtocolError),
     /// Error while decoding (receiving) STOMP message (from async-stomp)
+    ///
+    /// Only the frame is lost, or, when it did not even parse, the rest of the
+    /// WebSocket message it came in. The connection stays up.
     StompDecoding(anyhow::Error),
     /// Error while encoding (sending) STOMP message: a CONNECT frame with a
     /// header that cannot be sent (see
@@ -70,14 +73,16 @@ impl WStompError {
     /// Whether the connection is gone after this error. Every error ends it
     /// except those that lose a single frame or message:
     /// [`Self::StompEncoding`], the frame the app tried to send;
-    /// [`Self::IncompleteStompFrame`], data that was not a whole STOMP frame;
-    /// and [`Self::WsReceive`] with [`WsProtocolError::Overflow`], a message
-    /// over a size limit (see [`crate::WStompConfig::max_frame_size`] and
-    /// [`crate::WStompConfig::max_message_size`]).
+    /// [`Self::StompDecoding`], a frame from the server that could not be
+    /// read; [`Self::IncompleteStompFrame`], data that was not a whole STOMP
+    /// frame; and [`Self::WsReceive`] with [`WsProtocolError::Overflow`], a
+    /// message over a size limit (see [`crate::WStompConfig::max_frame_size`]
+    /// and [`crate::WStompConfig::max_message_size`]).
     pub fn is_fatal(&self) -> bool {
         !matches!(
             self,
             Self::StompEncoding(_)
+                | Self::StompDecoding(_)
                 | Self::IncompleteStompFrame
                 | Self::WsReceive(WsProtocolError::Overflow)
         )
@@ -144,6 +149,7 @@ mod tests {
     fn only_errors_that_lose_one_frame_leave_the_connection_up() {
         for err in [
             WStompError::StompEncoding(anyhow::anyhow!("bad frame")),
+            WStompError::StompDecoding(anyhow::anyhow!("bad frame")),
             WStompError::IncompleteStompFrame,
             WStompError::WsReceive(WsProtocolError::Overflow),
         ] {
@@ -152,7 +158,6 @@ mod tests {
         for err in [
             WStompError::WsReceive(WsProtocolError::BadOpCode),
             WStompError::WsSend(WsProtocolError::BadOpCode),
-            WStompError::StompDecoding(anyhow::anyhow!("bad frame")),
             WStompError::WebsocketClosed(None),
             WStompError::WebsocketDropped(None),
             WStompError::PingTimeout,

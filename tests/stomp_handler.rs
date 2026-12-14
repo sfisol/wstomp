@@ -343,20 +343,54 @@ async fn an_incomplete_stomp_frame_is_dropped_and_the_connection_stays() {
     assert_receipt(&next_event(&mut client).await, 2);
 }
 
+fn assert_decoding_error(event: &WStompEvent) {
+    match event {
+        WStompEvent::Error(err @ WStompError::StompDecoding(_)) => {
+            assert!(!err.is_fatal(), "{err}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[actix_rt::test]
-async fn reports_a_header_that_is_not_utf8() {
+async fn a_header_that_is_not_utf8_is_reported_and_the_connection_stays() {
     let (mut client, mut server) = connect().await;
 
     // Headers are UTF-8 by the spec. A broker passes on whatever a publisher
-    // set, so these bytes need not even come from the server itself.
+    // set, so these bytes need not even come from the server itself, and a
+    // broker redelivers what was not acknowledged on the next connection.
     let message = b"MESSAGE\ndestination:/q\nmessage-id:1\nsubscription:0\nx-bin:\xff\xfe\n\n\0";
     server.write_all(&frame(0x82, message)).await.unwrap();
+    server.write_all(&receipt(2)).await.unwrap();
 
-    let event = next_event(&mut client).await;
-    assert!(
-        matches!(event, WStompEvent::Error(WStompError::StompDecoding(_))),
-        "{event:?}"
-    );
+    assert_decoding_error(&next_event(&mut client).await);
+    assert_receipt(&next_event(&mut client).await, 2);
+}
+
+#[actix_rt::test]
+async fn the_frames_after_one_that_makes_no_sense_still_reach_the_app() {
+    let (mut client, mut server) = connect().await;
+
+    // A RECEIPT without its receipt-id, then a whole one, in one message.
+    let frames = b"RECEIPT\n\n\0RECEIPT\nreceipt-id:2\n\n\0";
+    server.write_all(&frame(0x82, frames)).await.unwrap();
+
+    assert_decoding_error(&next_event(&mut client).await);
+    assert_receipt(&next_event(&mut client).await, 2);
+}
+
+#[actix_rt::test]
+async fn a_frame_that_does_not_parse_is_dropped_with_the_rest_of_its_message() {
+    let (mut client, mut server) = connect().await;
+
+    // Where a frame after one that does not parse starts is anybody's guess,
+    // so receipt 1 goes with it; the next message is read as ever.
+    let frames = b"NOT STOMP\n\n\0RECEIPT\nreceipt-id:1\n\n\0";
+    server.write_all(&frame(0x82, frames)).await.unwrap();
+    server.write_all(&receipt(2)).await.unwrap();
+
+    assert_decoding_error(&next_event(&mut client).await);
+    assert_receipt(&next_event(&mut client).await, 2);
 }
 
 #[actix_rt::test]
