@@ -14,10 +14,8 @@ use tokio::{
 /// socket, not from a ping check.
 pub const EVENT_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// Completes the server side of the WebSocket handshake.
-pub async fn accept(listener: &TcpListener) -> TcpStream {
-    let (mut stream, _) = listener.accept().await.unwrap();
-
+/// Reads the client's HTTP request, up to the blank line after its headers.
+pub async fn read_request(stream: &mut TcpStream) -> String {
     let mut request = Vec::new();
     let mut buf = [0; 1024];
     while !request.ends_with(b"\r\n\r\n") {
@@ -25,8 +23,14 @@ pub async fn accept(listener: &TcpListener) -> TcpStream {
         assert!(read > 0, "client closed during the handshake");
         request.extend_from_slice(&buf[..read]);
     }
+    String::from_utf8(request).unwrap()
+}
 
-    let request = String::from_utf8(request).unwrap();
+/// Completes the server side of the WebSocket handshake.
+pub async fn accept(listener: &TcpListener) -> TcpStream {
+    let (mut stream, _) = listener.accept().await.unwrap();
+
+    let request = read_request(&mut stream).await;
     let key = request
         .lines()
         .find_map(|line| {

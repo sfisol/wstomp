@@ -106,6 +106,8 @@
   `WStompConfig::ssl` was set, even with the `rustls` feature.
 * `WStompConnectError::ConnectMessageFailed` read as a receive error,
   though the CONNECT frame failed to be sent.
+* A login set without a passcode, or a passcode without a login, was left
+  out of the CONNECT frame. Each now goes out on its own.
 
 ## 0.2.0 - 2026-04-30
 
