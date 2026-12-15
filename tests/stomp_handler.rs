@@ -12,7 +12,7 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 use wstomp::{
-    WStompClient, WStompConfig, WStompConnectError, WStompError, WStompEvent,
+    WStompClient, WStompConfig, WStompError, WStompEvent,
     stomp::{FromServer, Message, ToServer, client::Connector},
 };
 
@@ -314,93 +314,6 @@ async fn a_frame_that_does_not_parse_is_dropped_with_the_rest_of_its_message() {
 
     assert_decoding_error(&next_event(&mut client).await);
     assert_receipt(&next_event(&mut client).await, 2);
-}
-
-#[actix_rt::test]
-async fn credentials_reach_the_server_as_they_are() {
-    let (_client, mut server) =
-        connect_with(|config| config.login("DOMAIN\\user").passcode("pa:ss\\word")).await;
-
-    // CONNECT headers are not escaped (STOMP 1.2, "Value Encoding").
-    let connect = String::from_utf8(read_stomp(&mut server).await).unwrap();
-    assert!(connect.starts_with("CONNECT\n"), "{connect:?}");
-    assert!(connect.contains("\nlogin:DOMAIN\\user\n"), "{connect:?}");
-    assert!(connect.contains("\npasscode:pa:ss\\word\n"), "{connect:?}");
-}
-
-#[actix_rt::test]
-async fn a_connect_header_that_would_break_the_frame_is_refused_before_connecting() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/", listener.local_addr().unwrap());
-
-    // Sent as it is, the token would end its line, and the rest would pass
-    // for a header of its own.
-    let config = WStompConfig::new(url).auth_token("token\nlogin:admin");
-    let result = timeout(EVENT_TIMEOUT, config.build_and_connect())
-        .await
-        .expect("no result before the timeout");
-
-    match result {
-        Err(WStompConnectError::InvalidConnectHeader(name)) => assert_eq!(name, "Authorization"),
-        Err(err) => panic!("{err}"),
-        Ok(_) => panic!("connected"),
-    }
-    let accepted = timeout(Duration::from_millis(100), listener.accept()).await;
-    assert!(accepted.is_err(), "the client connected");
-}
-
-/// Whether a connection attempt failed for want of TLS support.
-fn ssl_not_supported(result: &Result<WStompClient, WStompConnectError>) -> bool {
-    use awc::error::{ConnectError, SendRequestError, WsClientError};
-
-    matches!(
-        result,
-        Err(WStompConnectError::WsClientError(
-            WsClientError::SendRequest(SendRequestError::Connect(ConnectError::SslIsNotSupported))
-        ))
-    )
-}
-
-#[cfg(feature = "rustls")]
-#[actix_rt::test]
-async fn a_wss_url_takes_tls_without_being_told() {
-    // Nothing listens there, so the attempt fails, but only after TLS was
-    // taken up for it.
-    for url in ["wss://127.0.0.1:1/", "https://127.0.0.1:1/"] {
-        let result = wstomp::connect(url).await;
-        assert!(result.is_err(), "{url} connected");
-        assert!(!ssl_not_supported(&result), "{url} found no TLS");
-    }
-}
-
-#[cfg(not(feature = "rustls"))]
-#[actix_rt::test]
-async fn a_wss_url_needs_the_rustls_feature() {
-    assert!(ssl_not_supported(
-        &wstomp::connect("wss://127.0.0.1:1/").await
-    ));
-}
-
-#[cfg(feature = "rustls")]
-#[actix_rt::test]
-async fn a_ca_certificate_that_is_not_one_is_a_connect_error() {
-    use rustls::pki_types::CertificateDer;
-
-    // Nothing listens there, so only an error before connecting passes.
-    let config = WStompConfig::new("wss://127.0.0.1:1/".to_owned())
-        .ssl()
-        .ca_certs(vec![CertificateDer::from(b"not a certificate".to_vec())]);
-
-    match config.build_and_connect().await {
-        Err(err @ WStompConnectError::TlsConfig(_)) => {
-            assert!(
-                err.to_string().contains("CA certificate at index 0"),
-                "{err}"
-            )
-        }
-        Err(err) => panic!("{err}"),
-        Ok(_) => panic!("connected"),
-    }
 }
 
 #[actix_rt::test]

@@ -283,20 +283,21 @@ async fn inner_connect(
         headers.extend(headers_for_token(auth_token));
     }
 
-    let connect_msg = Connector::builder()
+    let mut connector = Connector::builder()
         .server(authority.clone())
         .virtualhost(authority)
         .headers(headers)
         .use_tls(true)
         .tls_server_name(host_name);
 
-    let connect_msg = if let Some(login) = opts.login
-        && let Some(passcode) = opts.passcode
-    {
-        connect_msg.login(login).passcode(passcode).msg()
-    } else {
-        connect_msg.msg()
-    };
+    // Each optional in STOMP: a server may want a login alone.
+    if let Some(login) = opts.login {
+        connector = connector.login(login);
+    }
+    if let Some(passcode) = opts.passcode {
+        connector = connector.passcode(passcode);
+    }
+    let connect_msg = connector.msg();
 
     // The handler would refuse the frame too, but by then the connection
     // would be open, and would never get its CONNECT.
