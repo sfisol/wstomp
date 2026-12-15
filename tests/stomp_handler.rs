@@ -1,6 +1,8 @@
 //! The handler task against a bare WebSocket server, which completes the
 //! handshake and then misbehaves in one particular way.
 
+mod common;
+
 use std::time::Duration;
 
 use awc::error::WsProtocolError;
@@ -14,9 +16,7 @@ use wstomp::{
     stomp::{FromServer, Message, ToServer, client::Connector},
 };
 
-/// Well below the 20 s ping interval, so an event within it comes from the
-/// handler noticing the socket, not from a ping check.
-const EVENT_TIMEOUT: Duration = Duration::from_secs(4);
+use common::{EVENT_TIMEOUT, accept, read_frame, read_stomp};
 
 /// Over the 64 KiB frame size limit `awc` has by default.
 const OVERSIZED: usize = 70_000;
@@ -45,41 +45,6 @@ async fn connect_with(
     let (server, client) = tokio::join!(accept(&listener), config.build_and_connect());
 
     (client.unwrap(), server)
-}
-
-/// Completes the server side of the WebSocket handshake.
-async fn accept(listener: &TcpListener) -> TcpStream {
-    let (mut stream, _) = listener.accept().await.unwrap();
-
-    let mut request = Vec::new();
-    let mut buf = [0; 1024];
-    while !request.ends_with(b"\r\n\r\n") {
-        let read = stream.read(&mut buf).await.unwrap();
-        assert!(read > 0, "client closed during the handshake");
-        request.extend_from_slice(&buf[..read]);
-    }
-
-    let request = String::from_utf8(request).unwrap();
-    let key = request
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("sec-websocket-key")
-                .then(|| value.trim().to_owned())
-        })
-        .unwrap();
-    let accept = actix_http::ws::hash_key(key.as_bytes());
-
-    let response = format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {}\r\n\r\n",
-        std::str::from_utf8(&accept).unwrap()
-    );
-    stream.write_all(response.as_bytes()).await.unwrap();
-
-    stream
 }
 
 /// A WebSocket frame from the server (so unmasked). `head` is its first byte:
@@ -125,34 +90,6 @@ fn assert_overflow(event: &WStompEvent) {
     }
 }
 
-/// Reads the next frame from the client (so masked): its first byte, with
-/// the FIN bit and the opcode, and its unmasked payload.
-async fn read_frame(server: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
-    let mut head = [0; 2];
-    server.read_exact(&mut head).await?;
-    let len = match head[1] & 0x7F {
-        126 => {
-            let mut len = [0; 2];
-            server.read_exact(&mut len).await?;
-            usize::from(u16::from_be_bytes(len))
-        }
-        127 => {
-            let mut len = [0; 8];
-            server.read_exact(&mut len).await?;
-            usize::try_from(u64::from_be_bytes(len)).unwrap()
-        }
-        len => usize::from(len),
-    };
-    let mut mask = [0; 4];
-    server.read_exact(&mut mask).await?;
-    let mut payload = vec![0; len];
-    server.read_exact(&mut payload).await?;
-    for (byte, mask) in payload.iter_mut().zip(mask.iter().cycle()) {
-        *byte ^= mask;
-    }
-    Ok((head[0], payload))
-}
-
 /// Skips the client's frames up to its Close frame, and returns its payload.
 async fn read_close(server: &mut TcpStream) -> Vec<u8> {
     loop {
@@ -161,20 +98,6 @@ async fn read_close(server: &mut TcpStream) -> Vec<u8> {
             .expect("no Close frame before the timeout")
             .expect("connection ended before a Close frame");
         if head & 0x0F == 0x8 {
-            return payload;
-        }
-    }
-}
-
-/// Skips the client's frames up to its next whole binary message, which holds
-/// STOMP, and returns its payload.
-async fn read_stomp(server: &mut TcpStream) -> Vec<u8> {
-    loop {
-        let (head, payload) = timeout(EVENT_TIMEOUT, read_frame(server))
-            .await
-            .expect("no STOMP frame before the timeout")
-            .expect("connection ended before a STOMP frame");
-        if head == 0x82 {
             return payload;
         }
     }
@@ -555,6 +478,46 @@ async fn any_frame_from_the_server_counts_as_a_sign_of_life() {
 }
 
 #[actix_rt::test]
+async fn a_server_that_answers_pings_is_never_taken_for_dead() {
+    let (mut client, mut server) = connect_with(|config| config.ping_interval(1)).await;
+
+    // The server answers every ping with a pong, and sends nothing else.
+    actix_rt::spawn(async move {
+        while let Ok((head, payload)) = read_frame(&mut server).await {
+            if head == 0x89 && server.write_all(&frame(0x8A, &payload)).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    // Well past the two intervals that unanswered pings alone would allow.
+    let event = timeout(Duration::from_millis(3500), client.recv()).await;
+    assert!(event.is_err(), "{event:?}");
+}
+
+#[actix_rt::test]
+async fn answers_a_ping_with_a_pong_of_the_same_payload() {
+    let (_client, mut server) = connect().await;
+
+    server
+        .write_all(&frame(0x89, b"are you there"))
+        .await
+        .unwrap();
+
+    // Skips the client's own pings.
+    loop {
+        let (head, payload) = timeout(EVENT_TIMEOUT, read_frame(&mut server))
+            .await
+            .expect("no Pong before the timeout")
+            .expect("connection ended before a Pong");
+        if head == 0x8A {
+            assert_eq!(payload, b"are you there");
+            break;
+        }
+    }
+}
+
+#[actix_rt::test]
 async fn an_app_that_stalls_is_not_taken_for_a_silent_server() {
     let (mut client, mut server) = connect_with(|config| config.ping_interval(1)).await;
 
@@ -686,4 +649,23 @@ async fn a_huge_ping_interval_leaves_the_client_working() {
     server.write_all(&receipt(1)).await.unwrap();
 
     assert_receipt(&next_event(&mut client).await, 1);
+}
+
+#[actix_rt::test]
+async fn a_zero_ping_interval_counts_as_a_second() {
+    let started = Instant::now();
+
+    // tokio panics on a timer with no period, which would end the handler at
+    // once.
+    let (mut client, _server) = connect_with(|config| config.ping_interval(0)).await;
+
+    // The server never answers, so the timeout comes after two pings a second
+    // apart, not at once.
+    let event = next_event(&mut client).await;
+    assert!(
+        matches!(event, WStompEvent::Error(WStompError::PingTimeout)),
+        "{event:?}"
+    );
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(1900), "{elapsed:?}");
 }
